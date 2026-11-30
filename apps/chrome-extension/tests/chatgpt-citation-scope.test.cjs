@@ -117,7 +117,7 @@ test('the three tracked citations are excluded from consulted while More results
   assert.deepEqual(page.items[1].consulted.map((s) => s.url), more);
   assert.equal(JSON.parse(api.buildConsultedJsonl(page.items)).sources.length, 3);
   assert.equal(page.api.source_refs.unresolved, 0);
-  assert.match(api.buildMetadata(2, 2, 'chatgpt', page, 'manual_click'), /extension_version: "0.9.3"/);
+  assert.match(api.buildMetadata(2, 2, 'chatgpt', page, 'manual_click'), /extension_version: "0.9.4"/);
 });
 
 test('registry deduplicates in either insertion order and promotes consulted sources without losing titles', () => {

@@ -211,6 +211,8 @@ function parseJsonl(text) {
     id: r.message_id || "line-" + (n + 1),
     speaker: r.speaker === "author" || r.speaker === "assistant" ? r.speaker : "external",
     content: typeof r.content === "string" ? r.content : "",
+    sources: Array.isArray(r.sources) ? r.sources.filter(x=>x&&typeof x.url==="string"&&/^https?:\/\//i.test(x.url)).map(x=>({n:x.n,url:x.url,title:x.title||null,inline:x.inline===true})):[],
+    consulted_sources: Number.isSafeInteger(r.consulted_sources)&&r.consulted_sources>0?r.consulted_sources:0,
     ts: r.timestamp || null,
     pid: r.platform_message_id || null,
     attachments: Array.isArray(r.attachments) ? r.attachments.filter(a => a && typeof a === "object").map(a => ({

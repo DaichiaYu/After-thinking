@@ -812,7 +812,9 @@ async function captureConversation(platform) {
     const files = [];
     const images = [];
     const qt = uq.querySelector(".query-text");
-    const outside = (el) => !(qt && qt.contains(el)) && !el.closest(GEMINI_NOISE);
+    // 上傳的圖片和檔案卡放在可以點開預覽的按鈕裡，不能跟一般按鈕一起當成雜訊排除
+    const PREVIEW = "user-query-file-carousel, user-query-file-preview, .file-preview-container";
+    const outside = (el) => !(qt && qt.contains(el)) && (!!el.closest(PREVIEW) || !el.closest(GEMINI_NOISE));
     uq.querySelectorAll("img").forEach((img) => {
       if (!outside(img)) return;
       const alt = (img.getAttribute("alt") || "").trim();
@@ -1076,13 +1078,28 @@ async function captureConversation(platform) {
   }
 
   // 2. 一路往下捲，邊展開邊收集。捲不動了就代表到底。
+  //    Gemini 不能用「找重疊再接上去」的方式：最後一輪一直留在畫面上，中間的輪次捲到才出現，
+  //    每次讀到的是「前幾輪＋最後一輪」，不是連續的一段，舊方法會把最後一輪插進中間好幾次。
+  //    Gemini 每一輪有自己的 id、而且所有輪次的外框一開始就排好了（只是還沒有內容），
+  //    所以改成依 id 記下每一輪讀到的最完整內容，最後照網頁上輪次的順序排。
   const acc = [];
+  const byTurn = new Map();
+  const collect = (snap) => {
+    if (isGemini && snap.length && snap.every((m) => m.key)) {
+      snap.forEach((m) => {
+        const old = byTurn.get(m.key);
+        if (!old || m.content.length > old.content.length) byTurn.set(m.key, m);
+      });
+      return;
+    }
+    merge(acc, snap);
+  };
   const stepSize = Math.max(200, Math.floor(scroller.clientHeight * 0.75));
   while (log.down_steps < 3000) {
     if (Date.now() - started > TIME_LIMIT) { log.timed_out = true; break; }
     await expandCollapsed();
-    merge(acc, snapshot());
-    progress("已讀取 " + acc.length + " 則訊息…");
+    collect(snapshot());
+    progress("已讀取 " + (acc.length + byTurn.size) + " 則訊息…");
     const before = scroller.scrollTop;
     scroller.scrollTop = before + stepSize;
     await sleep(220); await frame();
@@ -1091,7 +1108,24 @@ async function captureConversation(platform) {
   }
   await sleep(300); await frame();
   await expandCollapsed();
-  merge(acc, snapshot());
+  collect(snapshot());
+  if (byTurn.size) {
+    // 照網頁上輪次外框的順序排；每一輪先提問、後回答。從頭到尾都沒讀到內容的輪次算一個缺口。
+    const order = outermost(Array.from(document.querySelectorAll("#chat-history .conversation-container, .conversation-container")))
+      .map((t) => t.id).filter(Boolean);
+    const placed = new Set();
+    order.forEach((id) => {
+      let found = false;
+      ["q", "r"].forEach((part) => {
+        const m = byTurn.get("turn:" + id + ":" + part);
+        if (m) { acc.push(m); placed.add(m.key); found = true; }
+      });
+      if (!found) gaps++;
+    });
+    // 讀到了、但最後已經不在網頁上的輪次（網站中途改了畫面）：接在最後，並算成缺口提醒檢查
+    byTurn.forEach((m, key) => { if (!placed.has(key)) { acc.push(m); gaps++; } });
+    log.turns = order.length;
+  }
   log.gaps = gaps;
   log.seconds = Math.round((Date.now() - started) / 1000);
 

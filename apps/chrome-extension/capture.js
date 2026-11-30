@@ -1,6 +1,6 @@
 // After-thinking Capture — 共用的擷取與輸出程式（popup.js 和 batch.js 都會用到）
 
-const VERSION = "0.9.1";
+const VERSION = "0.9.2";
 
 function detectPlatform(url) {
   const host = new URL(url).hostname;
@@ -47,6 +47,19 @@ async function captureViaApi(platform) {
   //   extra = 網站列出「這則回答參考過」但沒對到特定句子的網頁（常常幾十個），另外存成獨立檔案，
   //           不塞進對話原文，免得原文被網址清單撐大
   const SOURCE_UNRESOLVED = "[來源：未取得網址]";
+  const SOURCE_AMBIGUOUS = "[來源：對應有歧義]";
+  // Only remove the known ChatGPT tracking parameter from the comparison key.
+  // Keep original URLs, fragments and all other query parameters in the output.
+  const sourceUrlKey = (url) => {
+    try {
+      const u = new URL(String(url || ""));
+      if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+      const params = Array.from(u.searchParams.entries());
+      u.search = "";
+      params.forEach(([k, v]) => { if (k !== "utm_source" || v !== "chatgpt.com") u.searchParams.append(k, v); });
+      return u.href;
+    } catch (e) { return null; }
+  };
   const makeSources = () => {
     const list = [], extra = [];
     const add = (url, title, inline) => {
@@ -54,8 +67,9 @@ async function captureViaApi(platform) {
       try { const u = new URL(String(url || "")); if (u.protocol === "https:" || u.protocol === "http:") href = u.href; } catch (e) {}
       if (!href) return null;
       const t = typeof title === "string" ? title.replace(/\s+/g, " ").trim().slice(0, 300) : "";
-      let s = list.find((x) => x.url === href);
-      const k = extra.findIndex((x) => x.url === href);
+      const key = sourceUrlKey(href);
+      let s = list.find((x) => sourceUrlKey(x.url) === key);
+      const k = extra.findIndex((x) => sourceUrlKey(x.url) === key);
       if (s) { if (!s.title && t) s.title = t; return s.n; }
       if (!inline) {
         if (k < 0) extra.push({ url: href, title: t || null });
@@ -109,10 +123,13 @@ async function captureViaApi(platform) {
     return out;
   };
   // ChatGPT 的另一種引用：回答文字裡是 <Cite ref="turn12search3"/>，網址放在別則（搜尋工具）訊息的資料裡。
-  // 這裡把整段對話資料掃一遍，凡是同時帶「引用編號」和 url 的物件都記下來：編號 → 網址。
+  // 這裡把給定的訊息節點掃一遍，凡是同時帶「引用編號」和 url 的物件都記下來：編號 → 網址。
+  // 編號可能重複；nodes 只傳目前路徑、本輪、截至該回答的節點。
+  // 不傳 nodes 時只供診斷。衝突編號不放進 map，候選與出處留在 candidates。
+  // urls：掃到的所有「有編號的網址」，沒被引用的當成「參考過」（issue #47）。
   // paths 只記欄位路徑（不含任何內容），對不到時寫進診斷報告，方便照實際結構修正。
-  const chatgptRefIndex = (conv) => {
-    const map = {}, paths = new Set(), keys = new Set();
+  const chatgptRefIndex = (conv, nodes) => {
+    const map = {}, candidates = {}, conflicts = new Set(), urls = [], paths = new Set(), keys = new Set();
     const idOf = (r) => {
       if (typeof r === "string") return /^turn\d+[a-z_]+\d+$/i.test(r) ? r : null;
       if (r && typeof r === "object" && r.turn_index !== undefined && r.ref_type !== undefined && r.ref_index !== undefined) {
@@ -120,25 +137,49 @@ async function captureViaApi(platform) {
       }
       return null;
     };
-    const walk = (o, path, depth) => {
+    const walk = (o, path, depth, nodeId) => {
       if (!o || typeof o !== "object" || depth > 14) return;
-      if (Array.isArray(o)) { o.forEach((x) => walk(x, path + "[]", depth + 1)); return; }
+      if (Array.isArray(o)) { o.forEach((x, i) => walk(x, path + "[" + i + "]", depth + 1, nodeId)); return; }
       // 先走到最裡面：越裡面的物件，網址和編號的對應越精確
-      Object.keys(o).forEach((k) => walk(o[k], path + "." + k, depth + 1));
+      Object.keys(o).forEach((k) => walk(o[k], path + "." + k, depth + 1, nodeId));
       const ids = [];
       if (o.ref_id !== undefined) { ids.push(idOf(o.ref_id)); paths.add(path + ".ref_id"); }
       if (Array.isArray(o.refs)) { o.refs.forEach((r) => ids.push(idOf(r))); paths.add(path + ".refs"); }
+      // An answer's citation record may bind a URL through matched_text rather than ref_id.
+      if (/^metadata\.content_references\[/.test(path) && typeof o.matched_text === "string" &&
+          /[\ue000-\uf8ff]|<Cite\b/.test(o.matched_text)) ids.push(...(o.matched_text.match(/turn\d+[a-z_]+\d+/gi) || []));
       if (typeof o.url !== "string" || !o.url) return;
-      ids.filter(Boolean).forEach((id) => { if (!map[id]) map[id] = { url: o.url, title: typeof o.title === "string" ? o.title : null }; });
+      const key = sourceUrlKey(o.url);
+      if (!key) return;
+      const title = typeof o.title === "string" ? o.title : null;
+      const own = Array.from(new Set(ids.filter(Boolean)));
+      if (own.length) urls.push({ url: o.url, title });
+      own.forEach((id) => {
+        const entries = candidates[id] || (candidates[id] = []);
+        entries.push({ url: o.url, title, node_id: nodeId, path });
+        if (entries.some((x) => sourceUrlKey(x.url) !== key)) { conflicts.add(id); delete map[id]; }
+        else if (!conflicts.has(id)) map[id] = { url: entries[0].url, title: entries[0].title || title };
+      });
     };
-    Object.values((conv && conv.mapping) || {}).forEach((node) => {
+    (Array.isArray(nodes) ? nodes : Object.values((conv && conv.mapping) || {})).forEach((node) => {
       const m = node && node.message;
       if (!m) return;
       Object.keys(m.metadata || {}).forEach((k) => keys.add(k));
-      walk(m.metadata, "metadata", 0);
-      if (m.author && m.author.role === "tool") walk(m.content, "tool_content", 0);
+      const nodeId = m.id || node.id || null;
+      walk(m.metadata, "metadata", 0, nodeId);
+      if (m.author && m.author.role === "tool") walk(m.content, "tool_content", 0, nodeId);
     });
-    return { map, paths: Array.from(paths).slice(0, 40), keys: Array.from(keys).sort().slice(0, 80) };
+    return { map, candidates, conflicts, urls, paths: Array.from(paths).slice(0, 40), keys: Array.from(keys).sort().slice(0, 80) };
+  };
+  const chatgptResolveRef = (id, node, local) => {
+    const nodeId = node.message.id || node.id || null;
+    const all = local.candidates[id] || [];
+    // Explicit answer citation metadata outranks accumulated search-result metadata.
+    const direct = all.filter((x) => nodeId && x.node_id === nodeId && /^metadata\.(content_references|citations)\[/.test(x.path));
+    const candidates = direct.length ? direct : all;
+    const keys = new Set(candidates.map((x) => sourceUrlKey(x.url)));
+    return keys.size === 1 ? { hit: candidates[0] }
+      : { reason: keys.size ? "ambiguous" : "missing", candidates };
   };
   // Claude：引用掛在文字區塊的 citations，位置用 end_index 標在該區塊文字裡。
   const claudeBlockText = (block, reg) => {
@@ -195,7 +236,7 @@ async function captureViaApi(platform) {
     const NAMES = "box|row|col|column|stack|grid|grid-item|list|list-item|text|caption|title|badge|card|icon|favicon|divider|spacer|Cite|MemoryCite|FileCite|Entity|Link|AsyncImage|Image|Chart|checkbox|button|input|select|radio|radio-group|slider|date-picker|textarea|segmented-control|pressable|label|bold|italic|escape";
     const KNOWN = new RegExp("^(" + NAMES + ")$");
     const CONTAINERS = /^(box|row|col|column|stack|grid|grid-item|list|list-item|text|caption|title|badge|card|checkbox|button|pressable|label|bold|italic|escape|radio|radio-group)$/;
-    if (!new RegExp("</?(" + NAMES + ")[\\s/>]").test(text) && !text.includes("{@body") && !text.includes("{#each")) return { text, changed: false };
+    if (!new RegExp("</?(" + NAMES + ")[\\s/>]").test(text) && !/\{@body|\{@const|\{#each|\{#if|<svg\b/i.test(text)) return { text, changed: false };
     const str = (raw, name) => { const m = raw.match(new RegExp("\\b" + name + "=\"([^\"]*)\"")); return m ? m[1] : ""; };
     const num = (raw, name) => { const m = raw.match(new RegExp("\\b" + name + "=\\{\\s*(\\d+)\\s*\\}")); return m ? m[1] : ""; };
     const jsonStr = (raw, key) => { const m = raw.match(new RegExp("\"" + key + "\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")); return m ? m[1] : ""; };
@@ -263,28 +304,263 @@ async function captureViaApi(platform) {
       }
       return out;
     };
-    // 只轉換顯示層的動態模板，不執行任何 JavaScript；無法還原的值留下明確說明。
-    const prepareInteractive = (raw) => {
-      let out = raw;
-      const arrays = new Map();
-      out = out.replace(/^\s*\{@body\s+const\s+(\w+)\s*=\s*(\[[^\n;]*\])\s*\}\s*$/gm, (whole, name, array) => {
-        try { const v = JSON.parse(array); if (Array.isArray(v) && v.every(x => typeof x === "string")) arrays.set(name, v); } catch (e) {}
-        return "";
-      });
-      out = out.replace(/^\s*\{@body[^\n]*\}\s*$/gm, "");
-      out = out.replace(/\{#each\s+(\w+)\s+as\s+(\w+)(?:,\s*\w+)?\}([\s\S]*?)\{\/each\}/g, (whole, name, value, body) => {
-        const vals = arrays.get(name);
-        if (!vals) return "[互動式清單：原始選項未能還原]";
-        return vals.map(x => "- [ ] " + x).join("\n");
-      });
-      out = out.replace(/\{#(?:if|each)[^\n]*\}/g, "").replace(/\{\/(?:if|each)\}/g, "");
-      out = out.replace(/\{(?:selected|value|checked)\.[^}]*\}/g, "[互動值未保存]");
+    // 只轉換顯示層的動態模板，不執行任何 JavaScript：資料只用下面的字面值解析器讀（陣列、物件、字串、數字），
+    // 讀不懂的就原樣留著，不刪掉，免得圖示裡的文字整段消失。
+    // ChatGPT 畫圖示時常把文字放在 {@body const items = [{t:"…", s:"…"}]} 裡，再用 {#each items as item}…{item.t}…{/each} 展開。
+    const readLiteral = (s, at) => {
+      let k = at;
+      const ws = () => {
+        for (;;) {
+          while (k < s.length && /\s/.test(s[k])) k++;
+          if (s.startsWith("//", k)) { while (k < s.length && s[k] !== "\n") k++; continue; }
+          if (s.startsWith("/*", k)) { const e = s.indexOf("*/", k + 2); k = e < 0 ? s.length : e + 2; continue; }
+          return;
+        }
+      };
+      const fail = () => { throw new Error("literal"); };
+      const quoted = () => {
+        const q = s[k++];
+        let out = "";
+        while (k < s.length) {
+          const c = s[k++];
+          if (c === q) return out;
+          if (q === "`" && c === "$" && s[k] === "{") fail();   // 模板字串裡的運算式不展開
+          if (c !== "\\") { out += c; continue; }
+          const e = s[k++];
+          if (e === "u" && /^[0-9a-f]{4}$/i.test(s.slice(k, k + 4))) { out += String.fromCharCode(parseInt(s.slice(k, k + 4), 16)); k += 4; }
+          else out += e === "n" ? "\n" : e === "t" ? "\t" : e === "\n" ? "" : e;
+        }
+        fail();
+      };
+      const value = (depth) => {
+        if (depth > 24) fail();
+        ws();
+        const c = s[k];
+        if (c === "[") {
+          k++;
+          const arr = [];
+          for (;;) {
+            ws();
+            if (s[k] === "]") { k++; return arr; }
+            arr.push(value(depth + 1));
+            ws();
+            if (s[k] === ",") { k++; continue; }
+            if (s[k] === "]") { k++; return arr; }
+            fail();
+          }
+        }
+        if (c === "{") {
+          k++;
+          const obj = Object.create(null);
+          for (;;) {
+            ws();
+            if (s[k] === "}") { k++; return obj; }
+            let key;
+            if (s[k] === "\"" || s[k] === "'") key = quoted();
+            else { const m = /^[A-Za-z_$][\w$]*/.exec(s.slice(k, k + 200)); if (!m) fail(); key = m[0]; k += key.length; }
+            ws();
+            if (s[k] !== ":") fail();
+            k++;
+            obj[key] = value(depth + 1);
+            ws();
+            if (s[k] === ",") { k++; continue; }
+            if (s[k] === "}") { k++; return obj; }
+            fail();
+          }
+        }
+        if (c === "\"" || c === "'" || c === "`") return quoted();
+        const m = /^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i.exec(s.slice(k, k + 40));
+        if (m) { k += m[0].length; return Number(m[0]); }
+        for (const [w, v] of [["true", true], ["false", false], ["null", null]]) {
+          if (s.startsWith(w, k) && !/[\w$]/.test(s[k + w.length] || "")) { k += w.length; return v; }
+        }
+        fail();
+      };
+      try { const v = value(0); ws(); return { value: v, end: k }; } catch (e) { return null; }
+    };
+    // 從 at 的「{」找到對應的「}」：引號裡的括號不算
+    const braceEnd = (s, at) => {
+      let depth = 0, quote = null;
+      for (let k = at; k < s.length; k++) {
+        const c = s[k];
+        if (quote) { if (c === "\\") k++; else if (c === quote) quote = null; continue; }
+        if (c === "\"" || c === "'" || c === "`") { quote = c; continue; }
+        if (c === "{") depth++;
+        else if (c === "}" && --depth === 0) return k + 1;
+      }
+      return -1;
+    };
+    const lookup = (expr, scope) => {
+      const m = /^\s*([A-Za-z_$][\w$]*)((?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*(?:\d+|"[^"]*"|'[^']*')\s*\]))*)\s*$/.exec(expr);
+      if (!m || !(m[1] in scope)) return undefined;
+      let v = scope[m[1]];
+      const steps = m[2].match(/\.\s*[A-Za-z_$][\w$]*|\[\s*(?:\d+|"[^"]*"|'[^']*')\s*\]/g) || [];
+      for (const st of steps) {
+        if (v === null || typeof v !== "object") return undefined;
+        const key = st[0] === "." ? st.slice(1).trim() : st.slice(1, -1).trim().replace(/^["']|["']$/g, "");
+        if (!Object.prototype.hasOwnProperty.call(v, key)) return undefined;
+        v = v[key];
+      }
+      return v;
+    };
+    const shown = (v) => typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : undefined;
+    const DEF = /^\{@(?:body|const)\s+(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*/;
+    const EACH = /^\{#each\s+([\s\S]+?)\s+as\s+(\{[^}]*\}|\[[^\]]*\]|[A-Za-z_$][\w$]*)\s*(?:,\s*([A-Za-z_$][\w$]*))?\s*(?:\([^)]*\))?\s*\}$/;
+    // 找出跟這個 {#each} 配對的 {/each}（中間可能還有一層 {#each}）
+    const eachBlock = (s, at) => {
+      let depth = 0;
+      const re = /\{#each\b|\{\/each\}/g;
+      re.lastIndex = at;
+      for (let m; (m = re.exec(s));) {
+        if (m[0] === "{#each") depth++;
+        else if (--depth === 0) return { bodyEnd: m.index, end: m.index + m[0].length };
+      }
+      return null;
+    };
+    const expand = (s, scope, stats) => {
+      let out = "";
+      for (let k = 0; k < s.length;) {
+        const open = s.indexOf("{", k);
+        if (open < 0) { out += s.slice(k); break; }
+        out += s.slice(k, open);
+        // 模板語法（{@…}、{#…}、{:…}、{/…}）才照括號配對讀到底；一般的 {…} 只看同一行最近的 }
+        const simple = /^\{[^{}\n]*\}/.exec(s.slice(open, open + 400));
+        const close = /[@#:/]/.test(s[open + 1] || "") ? braceEnd(s, open) : simple ? open + simple[0].length : -1;
+        if (close < 0) { out += "{"; k = open + 1; continue; }
+        const tag = s.slice(open, close);
+        if (s[open - 1] === "$") { out += tag; k = close; continue; }   // JS 模板字串裡的 ${…}（例如 d={`M${x-4} 26`}）：不是網站模板，不替換
+        const def = DEF.exec(tag);
+        if (def) {
+          const lit = readLiteral(tag, def[0].length);
+          if (lit && /^;?\s*\}$/.test(tag.slice(lit.end))) {
+            scope[def[1]] = lit.value;
+            stats.data++;
+            out = out.replace(/[ \t]*$/, "");
+            k = close;
+            if (s[k] === "\n" && /(^|\n)$/.test(out)) k++;   // 獨佔一行的定義：連同換行拿掉
+            continue;
+          }
+          out += tag; k = close; stats.kept++;            // 不是單純資料（例如計算式）：原樣保留
+          continue;
+        }
+        if (tag.startsWith("{#each")) {
+          const head = EACH.exec(tag), block = eachBlock(s, open);
+          if (!head || !block) { out += tag; k = close; stats.kept++; continue; }
+          const body = s.slice(close, block.bodyEnd);
+          let list = lookup(head[1], scope);
+          if (list === undefined) { const lit = readLiteral(head[1], 0); if (lit && lit.end === head[1].length) list = lit.value; }
+          if (!Array.isArray(list)) {
+            // 資料來源看不懂：內容照留一份，標明重複的資料沒有還原
+            out += "[重複區塊：資料未能還原]\n" + expand(body, scope, stats);
+            stats.kept++;
+            k = block.end;
+            continue;
+          }
+          // 舊式互動清單：選項是字串、內容是勾選框，照舊列成勾選清單
+          if (/<(checkbox|radio)\b/.test(body) && list.every((x) => typeof x === "string")) {
+            out += list.map((x) => "- [ ] " + x).join("\n");
+            k = block.end;
+            continue;
+          }
+          out += list.map((item, idx) => {
+            const inner = Object.assign(Object.create(null), scope);
+            const name = head[2];
+            if (/^[{[]/.test(name)) {
+              const keys = name.slice(1, -1).split(",").map((x) => x.split(/[:=]/)[0].trim()).filter(Boolean);
+              keys.forEach((key, j) => { inner[key] = name[0] === "[" ? (Array.isArray(item) ? item[j] : undefined) : (item && typeof item === "object" ? item[key] : undefined); });
+            } else inner[name] = item;
+            if (head[3]) inner[head[3]] = idx;
+            return expand(body, inner, stats);
+          }).join("");
+          stats.expanded++;
+          k = block.end;
+          continue;
+        }
+        if (/^\{[#:/](?:if|else|each)\b/.test(tag) || /^\{:else\b/.test(tag)) { k = close; continue; }   // 條件分支：每一支的內容都留著
+        if (/^\{(?:selected|value|checked)\./.test(tag)) { out += "[互動值未保存]"; k = close; continue; }
+        const v = shown(lookup(tag.slice(1, -1), scope));
+        const plus = /^\{\s*([A-Za-z_$][\w$]*)\s*\+\s*(\d+)\s*\}$/.exec(tag);
+        if (v !== undefined) out += v;
+        else if (plus && typeof scope[plus[1]] === "number") out += String(scope[plus[1]] + Number(plus[2]));
+        else out += tag;
+        k = close;
+      }
       return out;
     };
-    const prepared = prepareInteractive(text);
-    const cleaned = prepared.split(/(```[\s\S]*?```)/).map((part, k) => (k % 2 ? part : cleanPart(part))).join("")
+    const prepareInteractive = (raw, stats) => {
+      if (!/\{@body|\{@const|\{#each|\{#if/.test(raw)) return raw;
+      return raw.split(/(```[\s\S]*?```)/).map((part, k) => (k % 2 ? part : expand(part, Object.create(null), stats))).join("");
+    };
+    // <svg> 圖示：網站畫成流程圖、示意圖，存成文字時只剩一堆座標。
+    // 換成 [圖示] 加上圖裡的文字（每個 <text> 一行，照原本順序）；沒有文字的純裝飾圖（箭頭、連接線）整段拿掉。
+    const ENTITY = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " " };
+    const decode = (t) => t.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, e) => e[0] === "#"
+      ? String.fromCodePoint(parseInt(e[1].toLowerCase() === "x" ? e.slice(2) : e.slice(1), e[1].toLowerCase() === "x" ? 16 : 10))
+      : (ENTITY[e.toLowerCase()] !== undefined ? ENTITY[e.toLowerCase()] : all));
+    const svgText = (svg) => {
+      const lines = [];
+      let cur = "", skip = 0, title = "";
+      const flush = () => { const t = decode(cur).replace(/\s+/g, " ").trim(); if (t) lines.push(t); cur = ""; };
+      const re = /<(\/?)([A-Za-z][\w:-]*)((?:"[^"]*"|'[^']*'|\{[^}]*\}|[^>"'{])*)>|([^<]+)/g;
+      let titleNext = false;
+      for (let m; (m = re.exec(svg));) {
+        if (m[4] !== undefined) {
+          if (skip) continue;
+          if (titleNext && !title) { title = decode(m[4]).replace(/\s+/g, " ").trim(); continue; }
+          cur += m[4];
+          continue;
+        }
+        const closing = m[1] === "/", name = m[2].toLowerCase(), self = /\/\s*$/.test(m[3]);
+        if (name === "style" || name === "script") { if (!self) skip += closing ? -1 : 1; continue; }
+        if (name === "title" && !self) { titleNext = !closing; if (!closing) flush(); continue; }
+        if (name === "tspan" && !closing && /\b(?:dy|y|x)\s*=/.test(m[3])) { flush(); continue; }
+        if (name === "tspan") continue;
+        flush();   // 其他元素的邊界（<text>、<g>…）都當成換行
+      }
+      flush();
+      return { title, lines };
+    };
+    const svgOut = (svg, stats) => {
+      const { title, lines } = svgText(svg);
+      stats.visuals++;
+      if (!lines.length && !title) return "";
+      return "\n[圖示" + (title ? "：" + title : "") + "]\n" + lines.map((t) => "- " + t).join("\n") + "\n";
+    };
+    // 不能先用反引號切出行內程式碼：<svg> 的屬性也會用 JS 模板字串（d={`M${x-4} 26`}），會把一張圖切斷。
+    // 改成逐一找 <svg>，只有它前面同一行的反引號是奇數個（真的在 `…` 裡）才跳過。
+    const convertSvg = (seg, stats) => {
+      if (!/<svg\b/i.test(seg)) return seg;
+      let out = "", k = 0;
+      const re = /<svg\b|<\/svg\s*>/gi;
+      for (;;) {
+        re.lastIndex = k;
+        let m = re.exec(seg);
+        while (m && m[0][1] === "/") m = re.exec(seg);   // 前面多出來的 </svg> 不算
+        if (!m) return out + seg.slice(k);
+        const start = m.index;
+        const lineStart = Math.max(k, seg.lastIndexOf("\n", start - 1) + 1);
+        if ((seg.slice(lineStart, start).match(/`/g) || []).length % 2) {
+          const tick = seg.indexOf("`", start), nl = seg.indexOf("\n", start);
+          const stop = tick >= 0 && (nl < 0 || tick < nl) ? tick + 1 : nl < 0 ? seg.length : nl;
+          out += seg.slice(k, stop);
+          k = stop;
+          continue;
+        }
+        let depth = 1, end = -1;
+        while (depth && (m = re.exec(seg))) {
+          if (m[0][1] === "/") { if (--depth === 0) end = m.index + m[0].length; }
+          else depth++;   // 圖裡還有一層 <svg>：取到最外層的結尾
+        }
+        if (end < 0) return out + seg.slice(k);   // 沒有結尾：不是完整的圖，原樣保留
+        out += seg.slice(k, start) + svgOut(seg.slice(start, end), stats);
+        k = end;
+      }
+    };
+    const stats = { data: 0, expanded: 0, kept: 0, visuals: 0 };
+    const prepared = prepareInteractive(text, stats);
+    const cleaned = prepared.split(/(```[\s\S]*?```)/).map((part, k) => (k % 2 ? part : cleanPart(convertSvg(part, stats)))).join("")
       .replace(/^[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
-    return { text: cleaned, changed: cleaned !== text };
+    return { text: cleaned, changed: cleaned !== text, visuals: stats.visuals, unresolved: stats.kept };
   };
   // </chatgpt-markup>
   // <grok-markup>
@@ -339,7 +615,20 @@ async function captureViaApi(platform) {
         if (role === "assistant" && msg.recipient && msg.recipient !== "all") return false;
         return msg.content.content_type === "text" || msg.content.content_type === "multimodal_text";
       };
+      // 一輪 = 一則看得見的使用者訊息，到下一則之前（中間的搜尋工具訊息、AI 回答都算這輪）
+      let turnNo = 0;
+      const turns = {};
+      path.forEach((node) => {
+        const msg = node.message;
+        if (msg && msg.author && msg.author.role === "user" && visible(node)) turnNo++;
+        node.__turn = turnNo;
+        (turns[turnNo] = turns[turnNo] || []).push(node);
+      });
       const items = [];
+      let markupCleaned = 0, visualsConverted = 0, templatesKept = 0;
+      const refIndex = chatgptRefIndex(conv, path);
+      const citeStats = { indexed: Object.keys(refIndex.candidates).length, cited: 0, unresolved: 0, ambiguous: 0, other_turn: 0 };
+      const turnPrefix = {};
       const isImagePart = (x) => x && typeof x === "object" && /image/.test(x.content_type || "");
       const pointerId = (x) => String((x && x.asset_pointer) || "").replace(/^[a-z-]+:\/\//i, "") || null;
       // 工具產生的圖片（例如畫圖）掛在工具訊息上，接到下一則 AI 回答
@@ -352,6 +641,8 @@ async function captureViaApi(platform) {
         if (imgs.length) node.__generated = imgs.map(pointerId);
       });
       path.forEach((node) => {
+        const prefix = turnPrefix[node.__turn] || (turnPrefix[node.__turn] = []);
+        prefix.push(node);
         if (node.__generated) {
           node.__generated.forEach((id) => pendingGenerated.push({ kind: "generated_image", name: null, platform_file_id: id }));
           return;
@@ -361,11 +652,39 @@ async function captureViaApi(platform) {
         const parts = Array.isArray(msg.content.parts) ? msg.content.parts : [];
         const speaker = msg.author.role === "user" ? "author" : "assistant";
         const prev = items[items.length - 1];
-        const joins = !!(prev && prev.speaker === "assistant" && speaker === "assistant");
+        const joins = !!(prev && prev.speaker === "assistant" && speaker === "assistant" && prev.__turn === node.__turn);
         // 同一輪被拆成好幾段時共用同一份來源清單，編號才不會重複
         const reg = joins && prev.__reg ? prev.__reg : makeSources();
         let text = parts.filter((x) => typeof x === "string").join("\n").trim();
         if (speaker === "assistant") text = chatgptSources(text, msg.metadata, reg).trim();
+        const sourceIssues = [];
+        if (speaker === "assistant") {
+          const local = chatgptRefIndex(conv, prefix);
+          const cite = (ids) => {
+            const ns = [], missing = new Set();
+            ids.forEach((id) => {
+              citeStats.cited++;
+              const resolved = chatgptResolveRef(id, node, local);
+              if (resolved.hit) { ns.push(reg.add(resolved.hit.url, resolved.hit.title, true)); return; }
+              citeStats.unresolved++;
+              if (resolved.reason === "ambiguous") citeStats.ambiguous++;
+              // Count only candidates actually outside this turn, not later in the same turn.
+              else if (path.some((n) => n.__turn !== node.__turn &&
+                (refIndex.candidates[id] || []).some((x) => x.node_id === (n.message?.id || n.id)))) citeStats.other_turn++;
+              missing.add(resolved.reason);
+              sourceIssues.push({ ref_id: id, reason: resolved.reason, platform_message_id: msg.id || node.id || null,
+                candidates: resolved.candidates });
+            });
+            // A successful member must not hide unresolved members of a multi-source citation.
+            return (ns.length ? reg.mark(ns) : "") +
+              (missing.has("ambiguous") ? SOURCE_AMBIGUOUS : "") +
+              (missing.has("missing") || !ids.length ? SOURCE_UNRESOLVED : "");
+          };
+          const c = cleanChatgptMarkup(text, cite);
+          if (c.changed) { text = c.text; markupCleaned++; }
+          if (c.visuals) visualsConverted += c.visuals;
+          if (c.unresolved) templatesKept += c.unresolved;
+        }
         let atts = [];
         const listed = (msg.metadata && Array.isArray(msg.metadata.attachments)) ? msg.metadata.attachments : [];
         if (listed.length) {
@@ -382,33 +701,33 @@ async function captureViaApi(platform) {
           prev.text = (prev.text + "\n\n" + text).trim();
           prev.platform_message_id += " " + msg.id;
           prev.attachments = prev.attachments.concat(atts);
+          if (sourceIssues.length) prev.source_issues = (prev.source_issues || []).concat(sourceIssues);
           return;
         }
         items.push({ speaker, text, platform_message_id: msg.id, timestamp: iso(msg.create_time), attachments: atts, __reg: reg,
+          __turn: node.__turn,
+          ...(sourceIssues.length ? { source_issues: sourceIssues } : {}),
           ...(speaker === "assistant" && typeof msg.metadata?.model_slug === "string" ? { model: msg.metadata.model_slug } : {}) });
       });
       if (pendingGenerated.length) {
         const last = items.filter((i) => i.speaker === "assistant").pop();
         if (last) last.attachments = last.attachments.concat(pendingGenerated);
       }
-      let markupCleaned = 0;
-      const refIndex = chatgptRefIndex(conv);
-      const citeStats = { indexed: Object.keys(refIndex.map).length, cited: 0, unresolved: 0 };
-      items.forEach((i) => {
-        if (i.speaker !== "assistant") return;
-        const cite = (ids) => {
-          const ns = ids.map((id) => {
-            const hit = refIndex.map[id];
-            citeStats.cited++;
-            if (!hit) { citeStats.unresolved++; return null; }
-            return i.__reg.add(hit.url, hit.title, true);
-          });
-          return i.__reg.mark(ns);
-        };
-        const c = cleanChatgptMarkup(i.text, cite);
-        if (c.changed) { i.text = c.text; markupCleaned++; }
+      // 這輪搜尋過、但內文沒有引用的網址 → 「參考過」，另存 consulted-sources.jsonl（issue #47）。
+      // 一輪有好幾則 AI 回覆時放在這輪最後一則；已被引用的網址 add 會自動略過。
+      const lastOfTurn = {};
+      items.forEach((i) => { if (i.speaker === "assistant") lastOfTurn[i.__turn] = i; });
+      Object.keys(lastOfTurn).forEach((t) => {
+        const i = lastOfTurn[t];
+        const cited = new Set();
+        items.forEach((x) => { if (x.__turn === i.__turn && x.__reg) x.__reg.list.forEach((s) => cited.add(sourceUrlKey(s.url))); });
+        chatgptRefIndex(conv, turns[t] || []).urls.forEach((u) => {
+          if (!cited.has(sourceUrlKey(u.url))) i.__reg.add(u.url, u.title, false);
+        });
       });
       // 診斷用：只有數字和欄位路徑，沒有對話內容
+      // 圖示、模板：只記數量；templates_kept 大於 0 代表有模板資料讀不懂、原樣留在文字裡
+      if (visualsConverted || templatesKept) log.visuals = { svg: visualsConverted, templates_kept: templatesKept };
       log.source_refs = citeStats.unresolved ? { ...citeStats, paths: refIndex.paths, metadata_keys: refIndex.keys } : citeStats;
       items.forEach((i) => { i.content = withMarkers(i.text, i.attachments, i.speaker); });
       // __reg 帶著函式，不能傳回擴充功能；只留清單
@@ -416,6 +735,7 @@ async function captureViaApi(platform) {
         if (i.__reg && i.__reg.list.length) i.sources = i.__reg.list;
         if (i.__reg && i.__reg.extra.length) i.consulted = i.__reg.extra;
         delete i.__reg;
+        delete i.__turn;
       });
 
       // 附件原檔：先向網站要下載網址（要帶登入的 token），真正下載在擷取後統一處理
@@ -445,7 +765,7 @@ async function captureViaApi(platform) {
         if (kids.length > 1) branchPoints++;
       });
       return result(items, { strategy: "chatgpt:backend-api", branches: branchPoints, created: iso(conv.create_time),
-        cleaning: markupCleaned ? ["chatgpt_ui_markup"] : [] });
+        cleaning: [].concat(markupCleaned ? ["chatgpt_ui_markup"] : [], visualsConverted ? ["chatgpt_svg_visuals"] : []) });
     }
 
     if (platform === "claude") {
@@ -1178,7 +1498,7 @@ function countSources(items) {
   (items || []).forEach((i) => {
     if (Array.isArray(i.sources)) total += i.sources.length;
     if (Array.isArray(i.consulted)) consulted += i.consulted.length;
-    if (i.speaker === "assistant" && typeof i.content === "string") unresolved += i.content.split("[來源：未取得網址]").length - 1;
+    if (i.speaker === "assistant" && typeof i.content === "string") unresolved += (i.content.match(/\[來源：(未取得網址|對應有歧義)\]/g) || []).length;
   });
   return { total, consulted, unresolved };
 }
@@ -1237,6 +1557,7 @@ function buildJsonl(items) {
     ...(item.model ? { model: item.model } : {}),
     ...(Array.isArray(item.attachments) && item.attachments.length ? { attachments: item.attachments } : {}),
     ...(Array.isArray(item.sources) && item.sources.length ? { sources: item.sources } : {}),
+    ...(Array.isArray(item.source_issues) && item.source_issues.length ? { source_issues: item.source_issues } : {}),
     // 「參考過但沒對到句子」的網頁另存在 consulted-sources.jsonl，這裡只留數量當指標
     ...(Array.isArray(item.consulted) && item.consulted.length ? { consulted_sources: item.consulted.length } : {})
   })).join("\n") + "\n";
@@ -1256,6 +1577,22 @@ function buildConsultedJsonl(items) {
     }));
   });
   return lines.length ? lines.join("\n") + "\n" : null;
+}
+// 對話閱讀版.md 用：每則訊息後面附上它的來源清單，[來源 n] 才對得到網址（issue #46）。
+// 「參考過」的網頁不列出來（常常幾十個），只說有幾個、放在哪個檔案。沒有來源就回傳空陣列。
+function readableSourceLines(item) {
+  const lines = [];
+  const md = (s) => String(s).replace(/([\[\]])/g, "\\$1");
+  const list = Array.isArray(item && item.sources) ? item.sources : [];
+  if (list.length) {
+    lines.push("來源：", "");
+    list.forEach((s) => lines.push("- [來源 " + s.n + "] [" + md(s.title || s.url) + "](<" + s.url + ">)"));
+    lines.push("");
+  }
+  const seen = Array.isArray(item && item.consulted) ? item.consulted.length : 0;
+  if (item && item.source_issues && item.source_issues.length) lines.push("部分引用未能確定對應；原始引用編號與候選網址保留在 source/conversation.jsonl 的 source_issues。", "");
+  if (seen) lines.push("另外參考過 " + seen + " 個網頁（沒有對到特定句子），清單在 source/" + CONSULTED_FILE + "。", "");
+  return lines;
 }
 // 寫檔用：有清單就回傳一個檔案項目（key 是 "content" 或 ZIP 用的 "data"），沒有就是空陣列
 function consultedFileEntries(prefix, items, key) {
@@ -1300,6 +1637,8 @@ function buildMetadata(kept, detected, platform, page, mode) {
       ", unresolved: " + countSources(page.items).unresolved + "}",
     // 來源網址的診斷：只有數字和資料欄位名稱，沒有對話內容
     "  source_probe: " + (page.source_probe ? JSON.stringify(page.source_probe) : page.api && page.api.source_refs ? JSON.stringify(page.api.source_refs) : "null"),
+    // ChatGPT 圖示：轉成文字的 <svg> 數量；templates_kept 是讀不懂、原樣留在文字裡的模板資料數量
+    ...(page.api && page.api.visuals ? ["  visuals: {svg: " + page.api.visuals.svg + ", templates_kept: " + page.api.visuals.templates_kept + "}"] : []),
     "  items_still_truncated: " + page.items.filter((i) => i.truncated).length,
     "  items_detected: " + detected,
     "  items_excluded_by_user: " + (detected - kept),

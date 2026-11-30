@@ -304,7 +304,7 @@ Images and files in conversations are downloaded to `source/attachments/`. Their
 - Originals that couldn't be fetched are written as `[附件：報告.pdf（未取得原檔）]` (original not fetched); the capture log's `attachments_missing` counts them, and the batch page mentions them when finished. You can put the files into that `attachments/` folder yourself later.
 - Files over 20 MB are not downloaded.
 - How each platform is fetched, using the page you are signed in to:
-  - **Gemini**: the files and images shown on the page.
+  - **Gemini**: the files and images shown on the page. Uploaded images are saved at full size; because Google's image addresses redirect through another site first, each one is opened briefly in a background tab, read, and closed.
   - **ChatGPT**: asks ChatGPT for each file's download link (uploads and generated images), then downloads it. Files made by code execution (`sandbox:/mnt/data/…` links) are not included yet.
   - **Claude**: images and PDFs from Claude's file previews. Claude keeps only the extracted text of pasted text and of some documents (e.g. Word); that text is saved instead — under the original name for text formats (`notes.md`), otherwise as `.txt`, and the `attachments` entry gets `"content_note": "extracted_text"`.
   - **Grok**: uploads and generated images from `assets.grok.com`.
@@ -680,7 +680,7 @@ AI 之後又寫了新的 `outline.ai.json`，會顯示「有新的 AI 建議」�
 - 拿不到原檔的寫成 `[附件：報告.pdf（未取得原檔）]`，擷取紀錄的 `attachments_missing` 會記數量，批量頁完成時也會提示。之後可以自己把檔案放進那個 `attachments/` 資料夾。
 - 單一檔案超過 20 MB 不下載。
 - 各平台怎麼拿（都是用你已登入的頁面）：
-  - **Gemini**：頁面上顯示的檔案和圖片。
+  - **Gemini**：頁面上顯示的檔案和圖片。上傳的圖片存原尺寸；Google 的圖片網址會先轉到別的網站再回來，所以每張圖會在背景分頁短暫打開、讀完就關掉。
   - **ChatGPT**：向 ChatGPT 要每個檔案的下載連結（上傳的檔案和生成的圖），再下載。程式執行產生的檔案（`sandbox:/mnt/data/…` 連結）目前還不抓。
   - **Claude**：圖片和 PDF 從 Claude 的檔案預覽下載。貼上的長文和部分文件（例如 Word），Claude 只留抽出來的文字，就存這份文字：文字格式用原檔名（`notes.md`），其他存成 `.txt`，`attachments` 裡記 `"content_note": "extracted_text"`。
   - **Grok**：上傳的檔案和生成的圖從 `assets.grok.com` 下載。

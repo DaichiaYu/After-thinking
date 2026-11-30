@@ -1,6 +1,6 @@
 // After-thinking Capture — 共用的擷取與輸出程式（popup.js 和 batch.js 都會用到）
 
-const VERSION = "0.9.3";
+const VERSION = "0.9.4";
 
 function detectPlatform(url) {
   const host = new URL(url).hostname;
@@ -1138,7 +1138,10 @@ async function captureConversation(platform) {
     uq.querySelectorAll("img").forEach((img) => {
       if (!outside(img)) return;
       const alt = (img.getAttribute("alt") || "").trim();
-      images.push({ kind: "image", name: looksLikeFile(alt) ? alt : null, src: imgSrc(img) });
+      const src = imgSrc(img);
+      // 畫面上是縮小的預覽；網址後面加「=s0」是原尺寸，先試它
+      const full = src && /googleusercontent\.com\/gg\//.test(src) && !/=[^/]*$/.test(src) ? [src + "=s0"] : undefined;
+      images.push({ kind: "image", name: looksLikeFile(alt) ? alt : null, src, ...(full ? { srcs: full } : {}) });
     });
     // 檔案卡：文字剛好像檔名（例如「報告.pdf」）的最內層元素；旁邊有連結的話記下來當下載網址
     const seen = new Set(images.map((a) => a.name).filter(Boolean));
@@ -2053,6 +2056,51 @@ async function fetchAttachmentHere(url, maxBytes) {
   }
 }
 
+// Gemini 上傳圖片的網址（googleusercontent.com/gg/…）會先轉到別的網域再回來，
+// 從對話頁面或擴充功能直接讀都會失敗。改成在背景開一個分頁打開這個網址，讓瀏覽器自己走完轉址，
+// 再在那個分頁裡（已經跟圖片同一個網域）讀出原檔，讀完就關掉分頁。
+const TAB_FETCH = /^https:\/\/[^/]+\.googleusercontent\.com\/gg\//i;
+
+// 注入背景分頁：讀這個分頁本身打開的檔案
+async function fetchOpenedFile(maxBytes) {
+  try {
+    const res = await fetch(location.href);
+    if (!res.ok) return { error: "http_" + res.status };
+    const blob = await res.blob();
+    if (blob.size > maxBytes) return { error: "too_large" };
+    const b64 = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(",")[1] || "");
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(blob);
+    });
+    return { b64, type: blob.type || res.headers.get("content-type") || "" };
+  } catch (e) {
+    return { error: "fetch_failed" };
+  }
+}
+
+async function fetchViaTab(url, maxBytes) {
+  let tabId = null;
+  try {
+    const tab = await chrome.tabs.create({ url, active: false });
+    tabId = tab.id;
+    const started = Date.now();
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 300));
+      const t = await chrome.tabs.get(tabId);
+      if (t.status === "complete") break;
+      if (Date.now() - started > 15000) return { error: "tab_timeout" };
+    }
+    const [inj] = await chrome.scripting.executeScript({ target: { tabId }, func: fetchOpenedFile, args: [maxBytes] });
+    return (inj && inj.result) || { error: "fetch_failed" };
+  } catch (e) {
+    return { error: "tab_fetch_failed" };
+  } finally {
+    if (tabId !== null) { try { await chrome.tabs.remove(tabId); } catch (e) {} }
+  }
+}
+
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
 function attachmentExt(att, type, url) {
@@ -2114,6 +2162,8 @@ async function downloadAttachments(tabId, items) {
       for (const url of urls) {
         const r = got[url];
         if (/^https:/.test(url) && (!r || (r.error && r.error !== "too_large"))) got[url] = await fetchAttachmentHere(url, MAX_ATTACHMENT_BYTES);
+        const r2 = got[url];
+        if (TAB_FETCH.test(url) && r2 && r2.error && r2.error !== "too_large") got[url] = await fetchViaTab(url, MAX_ATTACHMENT_BYTES);
       }
     }
     pending.forEach((att) => {

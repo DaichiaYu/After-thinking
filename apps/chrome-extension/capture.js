@@ -1,6 +1,6 @@
 // After-thinking Capture — 共用的擷取與輸出程式（popup.js 和 batch.js 都會用到）
 
-const VERSION = "0.9.1";
+const VERSION = "0.9.2";
 
 function detectPlatform(url) {
   const host = new URL(url).hostname;
@@ -47,6 +47,19 @@ async function captureViaApi(platform) {
   //   extra = 網站列出「這則回答參考過」但沒對到特定句子的網頁（常常幾十個），另外存成獨立檔案，
   //           不塞進對話原文，免得原文被網址清單撐大
   const SOURCE_UNRESOLVED = "[來源：未取得網址]";
+  const SOURCE_AMBIGUOUS = "[來源：對應有歧義]";
+  // Only remove the known ChatGPT tracking parameter from the comparison key.
+  // Keep original URLs, fragments and all other query parameters in the output.
+  const sourceUrlKey = (url) => {
+    try {
+      const u = new URL(String(url || ""));
+      if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+      const params = Array.from(u.searchParams.entries());
+      u.search = "";
+      params.forEach(([k, v]) => { if (k !== "utm_source" || v !== "chatgpt.com") u.searchParams.append(k, v); });
+      return u.href;
+    } catch (e) { return null; }
+  };
   const makeSources = () => {
     const list = [], extra = [];
     const add = (url, title, inline) => {
@@ -54,8 +67,9 @@ async function captureViaApi(platform) {
       try { const u = new URL(String(url || "")); if (u.protocol === "https:" || u.protocol === "http:") href = u.href; } catch (e) {}
       if (!href) return null;
       const t = typeof title === "string" ? title.replace(/\s+/g, " ").trim().slice(0, 300) : "";
-      let s = list.find((x) => x.url === href);
-      const k = extra.findIndex((x) => x.url === href);
+      const key = sourceUrlKey(href);
+      let s = list.find((x) => sourceUrlKey(x.url) === key);
+      const k = extra.findIndex((x) => sourceUrlKey(x.url) === key);
       if (s) { if (!s.title && t) s.title = t; return s.n; }
       if (!inline) {
         if (k < 0) extra.push({ url: href, title: t || null });
@@ -110,13 +124,12 @@ async function captureViaApi(platform) {
   };
   // ChatGPT 的另一種引用：回答文字裡是 <Cite ref="turn12search3"/>，網址放在別則（搜尋工具）訊息的資料裡。
   // 這裡把給定的訊息節點掃一遍，凡是同時帶「引用編號」和 url 的物件都記下來：編號 → 網址。
-  // 引用編號（turn0search3）每一輪重新數，所以要「每一輪」各建一份（issue #45）：
-  //   nodes 傳該輪的節點；不傳就掃整個 mapping（含沒選用的分支，只適合診斷）。
-  // conflicts：同一個編號在掃過的範圍裡指到不同網址 → 不能拿來跨輪對。
+  // 編號可能重複；nodes 只傳目前路徑、本輪、截至該回答的節點。
+  // 不傳 nodes 時只供診斷。衝突編號不放進 map，候選與出處留在 candidates。
   // urls：掃到的所有「有編號的網址」，沒被引用的當成「參考過」（issue #47）。
   // paths 只記欄位路徑（不含任何內容），對不到時寫進診斷報告，方便照實際結構修正。
   const chatgptRefIndex = (conv, nodes) => {
-    const map = {}, conflicts = new Set(), urls = [], paths = new Set(), keys = new Set();
+    const map = {}, candidates = {}, conflicts = new Set(), urls = [], paths = new Set(), keys = new Set();
     const idOf = (r) => {
       if (typeof r === "string") return /^turn\d+[a-z_]+\d+$/i.test(r) ? r : null;
       if (r && typeof r === "object" && r.turn_index !== undefined && r.ref_type !== undefined && r.ref_index !== undefined) {
@@ -124,31 +137,49 @@ async function captureViaApi(platform) {
       }
       return null;
     };
-    const walk = (o, path, depth) => {
+    const walk = (o, path, depth, nodeId) => {
       if (!o || typeof o !== "object" || depth > 14) return;
-      if (Array.isArray(o)) { o.forEach((x) => walk(x, path + "[]", depth + 1)); return; }
+      if (Array.isArray(o)) { o.forEach((x, i) => walk(x, path + "[" + i + "]", depth + 1, nodeId)); return; }
       // 先走到最裡面：越裡面的物件，網址和編號的對應越精確
-      Object.keys(o).forEach((k) => walk(o[k], path + "." + k, depth + 1));
+      Object.keys(o).forEach((k) => walk(o[k], path + "." + k, depth + 1, nodeId));
       const ids = [];
       if (o.ref_id !== undefined) { ids.push(idOf(o.ref_id)); paths.add(path + ".ref_id"); }
       if (Array.isArray(o.refs)) { o.refs.forEach((r) => ids.push(idOf(r))); paths.add(path + ".refs"); }
+      // An answer's citation record may bind a URL through matched_text rather than ref_id.
+      if (/^metadata\.content_references\[/.test(path) && typeof o.matched_text === "string" &&
+          /[\ue000-\uf8ff]|<Cite\b/.test(o.matched_text)) ids.push(...(o.matched_text.match(/turn\d+[a-z_]+\d+/gi) || []));
       if (typeof o.url !== "string" || !o.url) return;
+      const key = sourceUrlKey(o.url);
+      if (!key) return;
       const title = typeof o.title === "string" ? o.title : null;
-      const own = ids.filter(Boolean);
+      const own = Array.from(new Set(ids.filter(Boolean)));
       if (own.length) urls.push({ url: o.url, title });
       own.forEach((id) => {
-        if (!map[id]) map[id] = { url: o.url, title };
-        else if (map[id].url !== o.url) conflicts.add(id);
+        const entries = candidates[id] || (candidates[id] = []);
+        entries.push({ url: o.url, title, node_id: nodeId, path });
+        if (entries.some((x) => sourceUrlKey(x.url) !== key)) { conflicts.add(id); delete map[id]; }
+        else if (!conflicts.has(id)) map[id] = { url: entries[0].url, title: entries[0].title || title };
       });
     };
     (Array.isArray(nodes) ? nodes : Object.values((conv && conv.mapping) || {})).forEach((node) => {
       const m = node && node.message;
       if (!m) return;
       Object.keys(m.metadata || {}).forEach((k) => keys.add(k));
-      walk(m.metadata, "metadata", 0);
-      if (m.author && m.author.role === "tool") walk(m.content, "tool_content", 0);
+      const nodeId = m.id || node.id || null;
+      walk(m.metadata, "metadata", 0, nodeId);
+      if (m.author && m.author.role === "tool") walk(m.content, "tool_content", 0, nodeId);
     });
-    return { map, conflicts, urls, paths: Array.from(paths).slice(0, 40), keys: Array.from(keys).sort().slice(0, 80) };
+    return { map, candidates, conflicts, urls, paths: Array.from(paths).slice(0, 40), keys: Array.from(keys).sort().slice(0, 80) };
+  };
+  const chatgptResolveRef = (id, node, local) => {
+    const nodeId = node.message.id || node.id || null;
+    const all = local.candidates[id] || [];
+    // Explicit answer citation metadata outranks accumulated search-result metadata.
+    const direct = all.filter((x) => nodeId && x.node_id === nodeId && /^metadata\.(content_references|citations)\[/.test(x.path));
+    const candidates = direct.length ? direct : all;
+    const keys = new Set(candidates.map((x) => sourceUrlKey(x.url)));
+    return keys.size === 1 ? { hit: candidates[0] }
+      : { reason: keys.size ? "ambiguous" : "missing", candidates };
   };
   // Claude：引用掛在文字區塊的 citations，位置用 end_index 標在該區塊文字裡。
   const claudeBlockText = (block, reg) => {
@@ -594,6 +625,10 @@ async function captureViaApi(platform) {
         (turns[turnNo] = turns[turnNo] || []).push(node);
       });
       const items = [];
+      let markupCleaned = 0, visualsConverted = 0, templatesKept = 0;
+      const refIndex = chatgptRefIndex(conv, path);
+      const citeStats = { indexed: Object.keys(refIndex.candidates).length, cited: 0, unresolved: 0, ambiguous: 0, other_turn: 0 };
+      const turnPrefix = {};
       const isImagePart = (x) => x && typeof x === "object" && /image/.test(x.content_type || "");
       const pointerId = (x) => String((x && x.asset_pointer) || "").replace(/^[a-z-]+:\/\//i, "") || null;
       // 工具產生的圖片（例如畫圖）掛在工具訊息上，接到下一則 AI 回答
@@ -606,6 +641,8 @@ async function captureViaApi(platform) {
         if (imgs.length) node.__generated = imgs.map(pointerId);
       });
       path.forEach((node) => {
+        const prefix = turnPrefix[node.__turn] || (turnPrefix[node.__turn] = []);
+        prefix.push(node);
         if (node.__generated) {
           node.__generated.forEach((id) => pendingGenerated.push({ kind: "generated_image", name: null, platform_file_id: id }));
           return;
@@ -615,11 +652,39 @@ async function captureViaApi(platform) {
         const parts = Array.isArray(msg.content.parts) ? msg.content.parts : [];
         const speaker = msg.author.role === "user" ? "author" : "assistant";
         const prev = items[items.length - 1];
-        const joins = !!(prev && prev.speaker === "assistant" && speaker === "assistant");
+        const joins = !!(prev && prev.speaker === "assistant" && speaker === "assistant" && prev.__turn === node.__turn);
         // 同一輪被拆成好幾段時共用同一份來源清單，編號才不會重複
         const reg = joins && prev.__reg ? prev.__reg : makeSources();
         let text = parts.filter((x) => typeof x === "string").join("\n").trim();
         if (speaker === "assistant") text = chatgptSources(text, msg.metadata, reg).trim();
+        const sourceIssues = [];
+        if (speaker === "assistant") {
+          const local = chatgptRefIndex(conv, prefix);
+          const cite = (ids) => {
+            const ns = [], missing = new Set();
+            ids.forEach((id) => {
+              citeStats.cited++;
+              const resolved = chatgptResolveRef(id, node, local);
+              if (resolved.hit) { ns.push(reg.add(resolved.hit.url, resolved.hit.title, true)); return; }
+              citeStats.unresolved++;
+              if (resolved.reason === "ambiguous") citeStats.ambiguous++;
+              // Count only candidates actually outside this turn, not later in the same turn.
+              else if (path.some((n) => n.__turn !== node.__turn &&
+                (refIndex.candidates[id] || []).some((x) => x.node_id === (n.message?.id || n.id)))) citeStats.other_turn++;
+              missing.add(resolved.reason);
+              sourceIssues.push({ ref_id: id, reason: resolved.reason, platform_message_id: msg.id || node.id || null,
+                candidates: resolved.candidates });
+            });
+            // A successful member must not hide unresolved members of a multi-source citation.
+            return (ns.length ? reg.mark(ns) : "") +
+              (missing.has("ambiguous") ? SOURCE_AMBIGUOUS : "") +
+              (missing.has("missing") || !ids.length ? SOURCE_UNRESOLVED : "");
+          };
+          const c = cleanChatgptMarkup(text, cite);
+          if (c.changed) { text = c.text; markupCleaned++; }
+          if (c.visuals) visualsConverted += c.visuals;
+          if (c.unresolved) templatesKept += c.unresolved;
+        }
         let atts = [];
         const listed = (msg.metadata && Array.isArray(msg.metadata.attachments)) ? msg.metadata.attachments : [];
         if (listed.length) {
@@ -636,41 +701,18 @@ async function captureViaApi(platform) {
           prev.text = (prev.text + "\n\n" + text).trim();
           prev.platform_message_id += " " + msg.id;
           prev.attachments = prev.attachments.concat(atts);
+          if (sourceIssues.length) prev.source_issues = (prev.source_issues || []).concat(sourceIssues);
           return;
         }
         items.push({ speaker, text, platform_message_id: msg.id, timestamp: iso(msg.create_time), attachments: atts, __reg: reg,
           __turn: node.__turn,
+          ...(sourceIssues.length ? { source_issues: sourceIssues } : {}),
           ...(speaker === "assistant" && typeof msg.metadata?.model_slug === "string" ? { model: msg.metadata.model_slug } : {}) });
       });
       if (pendingGenerated.length) {
         const last = items.filter((i) => i.speaker === "assistant").pop();
         if (last) last.attachments = last.attachments.concat(pendingGenerated);
       }
-      let markupCleaned = 0, visualsConverted = 0, templatesKept = 0;
-      // 只看畫面上這條路線（不含重新生成後沒選的分支），而且每輪各對各的：
-      // 引用編號每輪重新數，全對話共用一張表會把後面的引用對到前面某輪的網址（issue #45）。
-      // 這輪找不到就標「未取得網址」，不拿別輪同編號的網址來補：編號每輪重數，別輪的幾乎一定是錯的。
-      // other_turn 只是診斷：這個編號在別輪有網址（如果常出現，代表 ChatGPT 其實會跨輪引用，再回來調整）。
-      const refIndex = chatgptRefIndex(conv, path);
-      const citeStats = { indexed: Object.keys(refIndex.map).length, cited: 0, unresolved: 0, other_turn: 0 };
-      const turnIndex = {};
-      items.forEach((i) => {
-        if (i.speaker !== "assistant") return;
-        const local = turnIndex[i.__turn] || (turnIndex[i.__turn] = chatgptRefIndex(conv, turns[i.__turn] || []));
-        const cite = (ids) => {
-          const ns = ids.map((id) => {
-            citeStats.cited++;
-            const hit = local.map[id];
-            if (!hit) { citeStats.unresolved++; if (refIndex.map[id]) citeStats.other_turn++; return null; }
-            return i.__reg.add(hit.url, hit.title, true);
-          });
-          return i.__reg.mark(ns);
-        };
-        const c = cleanChatgptMarkup(i.text, cite);
-        if (c.changed) { i.text = c.text; markupCleaned++; }
-        if (c.visuals) visualsConverted += c.visuals;
-        if (c.unresolved) templatesKept += c.unresolved;
-      });
       // 這輪搜尋過、但內文沒有引用的網址 → 「參考過」，另存 consulted-sources.jsonl（issue #47）。
       // 一輪有好幾則 AI 回覆時放在這輪最後一則；已被引用的網址 add 會自動略過。
       const lastOfTurn = {};
@@ -678,11 +720,9 @@ async function captureViaApi(platform) {
       Object.keys(lastOfTurn).forEach((t) => {
         const i = lastOfTurn[t];
         const cited = new Set();
-        items.forEach((x) => { if (x.__turn === i.__turn && x.__reg) x.__reg.list.forEach((s) => cited.add(s.url)); });
-        (turnIndex[t] || chatgptRefIndex(conv, turns[t] || [])).urls.forEach((u) => {
-          let href = u.url;
-          try { href = new URL(u.url).href; } catch (e) {}
-          if (!cited.has(href)) i.__reg.add(u.url, u.title, false);
+        items.forEach((x) => { if (x.__turn === i.__turn && x.__reg) x.__reg.list.forEach((s) => cited.add(sourceUrlKey(s.url))); });
+        chatgptRefIndex(conv, turns[t] || []).urls.forEach((u) => {
+          if (!cited.has(sourceUrlKey(u.url))) i.__reg.add(u.url, u.title, false);
         });
       });
       // 診斷用：只有數字和欄位路徑，沒有對話內容
@@ -1424,7 +1464,7 @@ function countSources(items) {
   (items || []).forEach((i) => {
     if (Array.isArray(i.sources)) total += i.sources.length;
     if (Array.isArray(i.consulted)) consulted += i.consulted.length;
-    if (i.speaker === "assistant" && typeof i.content === "string") unresolved += i.content.split("[來源：未取得網址]").length - 1;
+    if (i.speaker === "assistant" && typeof i.content === "string") unresolved += (i.content.match(/\[來源：(未取得網址|對應有歧義)\]/g) || []).length;
   });
   return { total, consulted, unresolved };
 }
@@ -1483,6 +1523,7 @@ function buildJsonl(items) {
     ...(item.model ? { model: item.model } : {}),
     ...(Array.isArray(item.attachments) && item.attachments.length ? { attachments: item.attachments } : {}),
     ...(Array.isArray(item.sources) && item.sources.length ? { sources: item.sources } : {}),
+    ...(Array.isArray(item.source_issues) && item.source_issues.length ? { source_issues: item.source_issues } : {}),
     // 「參考過但沒對到句子」的網頁另存在 consulted-sources.jsonl，這裡只留數量當指標
     ...(Array.isArray(item.consulted) && item.consulted.length ? { consulted_sources: item.consulted.length } : {})
   })).join("\n") + "\n";
@@ -1515,6 +1556,7 @@ function readableSourceLines(item) {
     lines.push("");
   }
   const seen = Array.isArray(item && item.consulted) ? item.consulted.length : 0;
+  if (item && item.source_issues && item.source_issues.length) lines.push("部分引用未能確定對應；原始引用編號與候選網址保留在 source/conversation.jsonl 的 source_issues。", "");
   if (seen) lines.push("另外參考過 " + seen + " 個網頁（沒有對到特定句子），清單在 source/" + CONSULTED_FILE + "。", "");
   return lines;
 }

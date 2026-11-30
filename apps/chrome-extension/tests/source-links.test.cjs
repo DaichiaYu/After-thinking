@@ -123,7 +123,7 @@ test('ChatGPT: <Cite ref> tags resolve through search results stored on other me
   } };
   const index = api.chatgptRefIndex(conv);
   assert.deepEqual(Object.keys(index.map).sort(), ['turn267042news45', 'turn458767search14', 'turn724155search7']);
-  assert.ok(index.paths.includes('metadata.search_result_groups[].entries[].ref_id'));
+  assert.ok(index.paths.includes('metadata.search_result_groups[0].entries[0].ref_id'));
   const reg = api.makeSources();
   let unresolved = 0;
   const cite = (ids) => reg.mark(ids.map((id) => { const hit = index.map[id]; if (!hit) { unresolved++; return null; } return reg.add(hit.url, hit.title, true); }));
@@ -185,8 +185,8 @@ test('ChatGPT: reference ids restart every turn, so each turn gets its own index
     search('alt', [{ url: 'https://abandoned.example/', title: 'Regenerated branch', ref_id: 'turn0search0' }])
   ];
   const conv = { mapping: Object.fromEntries(nodes.map((n) => [n.id, n])) };
-  // Whole mapping (old behaviour): the first turn wins and the later reply would point at the wrong site.
-  assert.equal(api.chatgptRefIndex(conv).map.turn0search0.url, 'https://first.example/a');
+  // A conflicted ID must never expose a first-wins result, even in the diagnostic index.
+  assert.equal(api.chatgptRefIndex(conv).map.turn0search0, undefined);
   // Per turn: each turn resolves its own numbering.
   assert.equal(api.chatgptRefIndex(conv, [nodes[0]]).map.turn0search0.url, 'https://first.example/a');
   assert.equal(api.chatgptRefIndex(conv, [nodes[1]]).map.turn0search0.url, 'https://second.example/a');

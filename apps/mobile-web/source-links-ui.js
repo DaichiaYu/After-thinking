@@ -73,7 +73,9 @@ function listRows(parent,sources,consulted){
 }
 function panel(message,loadConsulted){
   const sources=entries(message),count=Number(message?.consulted_sources)||0;
-  const unresolved=String(message?.content||"").includes(MISSING);
+  const text=String(message?.content||"");
+  const unresolved=text.includes(MISSING)||Array.from(text.matchAll(new RegExp(pattern.source,"g")))
+    .some(m=>m[1].split(/[、,]/).some(n=>!sources.some(s=>s.n===Number(n.trim()))));
   if(!sources.length&&!count&&!unresolved)return null;
   const section=element("section","at-source-panel");
   if(sources.length){

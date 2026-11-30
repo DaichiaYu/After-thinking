@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "After-thinking Capture",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "description": "Capture, annotate and reuse AI conversations as thinking assets. 擷取、標記並重複利用 AI 對話，保存可追溯的思考資產。",
   "permissions": [
     "activeTab",

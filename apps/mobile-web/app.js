@@ -304,6 +304,7 @@ function renderWorkBench(){
  box.append(node("h2","","第 "+String(i+1).padStart(3,"0")+" 則 · "+(msg.speaker==="assistant"?"AI":msg.speaker==="author"?"我":"外部")),
  node("p","desktop-inspector-snippet",plain(msg.content).slice(0,170)||"（只有附件）"));
  if(msg.ts)box.append(node("p","desktop-panel-meta","時間："+msg.ts));
+ attachSourceDetails(box,msg);
  const select=document.createElement("select");select.setAttribute("aria-label","主要主題");
  for(const t of [{id:"",name:"未分類"},...m.topics]){
   const opt=document.createElement("option");opt.value=t.id;opt.textContent=t.id?t.id+" · "+t.name:t.name;opt.selected=(m.primary[id]||"")===t.id;select.append(opt);
@@ -479,6 +480,30 @@ async function openAttachment(att){
   save.onclick=()=>{const a=document.createElement("a");a.href=url;a.download=name.replace(/[\\/]/g,"_");document.body.append(a);a.click();a.remove()};
  }catch(err){if(ticket===S.attachmentNonce)$("attachment-dialog-status").textContent="無法讀取附件："+err.message}
 }
+const consultedCache=new Map();
+async function loadConsultedSources(msg){
+  const m=model(),folder=S.folder||"",key=S.localHandle?"local:"+S.localHandle.name+"|"+folder:S.repo?"github:"+G.config()?.repo+"|"+G.config()?.branch+"|"+folder:null;
+  if(!key)throw Error("選檔模式無法載入獨立的參考清單；請連接資料夾或 GitHub。");
+  if(!consultedCache.has(key)){
+    const job=(async()=>{
+      let data=null;
+      if(S.localHandle)data=await window.ATLocalFolder.read(S.localHandle,"source/consulted-sources.jsonl",true);
+      else if(S.repo){const file=await G.getFile(folder+"source/consulted-sources.jsonl",{optional:true});data=file?.text||null}
+      if(!data)return[];
+      return data.split(/\r?\n/).filter(x=>x.trim()).map(line=>JSON.parse(line));
+    })();
+    consultedCache.set(key,job);
+    job.catch(()=>consultedCache.delete(key));
+  }
+  const rows=await consultedCache.get(key);
+  // A capture may change across discussions while a request is in flight.
+  if(m!==model())return[];
+  return rows.filter(r=>r.message_id===msg.id||(msg.pid&&r.platform_message_id===msg.pid)).flatMap(r=>Array.isArray(r.sources)?r.sources:[]);
+}
+function attachSourceDetails(container,msg){
+  const panel=window.ATSourceLinks?.panel(msg,loadConsultedSources);
+  if(panel)container.append(panel);
+}
 function renderMessageAttachments(msg){
  const out=node("section","message-attachments"),items=msg.attachments||[];
  out.append(node("strong","attachment-section-label","附件 "+items.length+" 個"));
@@ -502,28 +527,30 @@ function messageRow(msg,i){
  const marks=node("div");
  if(m.primary[msg.id])marks.append(node("span","topic-tag",currentTopic(m.primary[msg.id])));
  if(m.related[msg.id]?.length)marks.append(node("span","small muted"," ＋"+m.related[msg.id].length));
+ if(window.ATSourceLinks)marks.append(window.ATSourceLinks.badge(msg));
  header.append(marks);entry.append(header);
  const block=node("div","message-body"),sects=msg.speaker==="assistant"?C.sections(msg.content):[],full=S.expanded.has(msg.id);
  if(sects.length&&!full){
-  const intro=msg.content.slice(0,sects[0].start).trim();if(intro)block.append(node("p","section-intro",intro));
+  const intro=msg.content.slice(0,sects[0].start).trim();if(intro){const pre=node("p","section-intro");window.ATSourceLinks.appendMarkers(pre,intro,window.ATSourceLinks.entries(msg));block.append(pre)}
   for(const sec of sects){
    const p=node("div","section"),bar=node("div","section-header"),k=msg.id+"|"+sec.start;
    const expanded=S.expanded.has(k);
    bar.append(btn((expanded?"▾ ":"▸ ")+sec.title,()=>{if(expanded)S.expanded.delete(k);else S.expanded.add(k);renderReader(true)},"section-toggle"));
    const selected=(m.sectionMarks[msg.id]||[]).some(x=>x.section_fingerprint===sec.fp&&x.heading_start===sec.start);
    bar.append(btn(selected?"★ 重點":"☆ 重點",()=>{C.toggleSection(m,msg.id,sec);renderReader(true)},"section-star"+(selected?" is-on":"")));
-   p.append(bar);if(expanded)p.append(node("div","section-body",sec.body||"（這節沒有內文）"));
+   p.append(bar);if(expanded){const b=node("div","section-body");window.ATSourceLinks.appendMarkers(b,sec.body||"（這節沒有內文）",window.ATSourceLinks.entries(msg));p.append(b)}
    block.append(p);
   }
   block.append(btn("展開整則全文",()=>{S.expanded.add(msg.id);renderReader(true)},"full-toggle"));
  }else{
   const max=msg.speaker==="assistant"?300:1100,trimmed=msg.content.length>max;
-  block.textContent=full||!trimmed?msg.content:msg.content.slice(0,max)+"…";
+  window.ATSourceLinks.appendMarkers(block,full||!trimmed?msg.content:msg.content.slice(0,max)+"…",window.ATSourceLinks.entries(msg));
   if(sects.length&&full)block.append(btn("切回章節概覽",()=>{S.expanded.delete(msg.id);renderReader(true)},"full-toggle"));
   else if(trimmed)block.append(btn(full?"收起全文":"展開全文",()=>{if(full)S.expanded.delete(msg.id);else S.expanded.add(msg.id);renderReader(true)},"full-toggle"));
  }
  entry.append(block);
  if(msg.attachments?.length)entry.append(renderMessageAttachments(msg));
+ attachSourceDetails(entry,msg);
  if(m.notes[msg.id])entry.append(node("div","message-notes",m.notes[msg.id]));
  const actions=node("div","message-actions");
  actions.append(btn("◇ 主題",()=>messageInspector(msg,"topic"),m.primary[msg.id]?"selected":""));

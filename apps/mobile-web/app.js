@@ -482,7 +482,7 @@ async function openAttachment(att){
 }
 const consultedCache=new Map();
 async function loadConsultedSources(msg){
-  const m=model(),folder=S.folder||"",key=S.localHandle?"local:"+S.localHandle.name+"|"+folder:S.repo?"github:"+G.config()?.repo+"|"+G.config()?.branch+"|"+folder:null;
+  const m=model(),folder=S.folder||"",key=S.localHandle|| (S.repo?"github:"+G.config()?.repo+"|"+G.config()?.branch+"|"+folder:null);
   if(!key)throw Error("選檔模式無法載入獨立的參考清單；請連接資料夾或 GitHub。");
   if(!consultedCache.has(key)){
     const job=(async()=>{

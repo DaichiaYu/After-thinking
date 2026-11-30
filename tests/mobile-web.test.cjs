@@ -7,7 +7,7 @@ const vm=require("node:vm");
 
 const root=path.join(__dirname,"..");
 const get=name=>fs.readFileSync(path.join(root,"apps","mobile-web",name),"utf8");
-const js={core:get("core.js"),github:get("github.js"),device:get("device.js"),app:get("app.js"),localFolder:get("local-folder.js"),html:get("index.html")};
+const js={core:get("core.js"),github:get("github.js"),device:get("device.js"),app:get("app.js"),localFolder:get("local-folder.js"),sourceLinks:get("source-links-ui.js"),html:get("index.html")};
 function core(){
   const window={};
   vm.runInNewContext(js.core,{window,Date,TextEncoder,TextDecoder});
@@ -30,7 +30,7 @@ test("production interface has no built-in user repository, data or token",()=>{
   assert.doesNotMatch(js.html,/value="[^"]+\/[^"]+"[^>]*id="repo-input"/);
 });
 test("all JavaScript parses without a bundler",()=>{
-  for(const filename of ["core.js","github.js","device.js","local-folder.js","app.js"]) assert.doesNotThrow(()=>new Function(get(filename)));
+  for(const filename of ["core.js","github.js","device.js","local-folder.js","source-links-ui.js","app.js"]) assert.doesNotThrow(()=>new Function(get(filename)));
 });
 test("mobile controls exist in HTML without duplicate IDs",()=>{
   const ids=[...js.html.matchAll(/id="([^"]+)"/g)].map(x=>x[1]);
@@ -278,4 +278,56 @@ test("web tagging exposes attachment details and a bounded preview dialog",()=>{
  assert.match(js.app,/attachmentMime/);
  assert.match(js.html,/id="attachment-dialog"/);
  assert.match(js.html,/img-src 'self' data: blob:/);
+});
+
+test("citation-only metadata is compatible; changed citation markers never silently rewrite old outlines",()=>{
+ const C=core();
+ const plain=JSON.stringify({message_id:"msg-000001",speaker:"assistant",content:"A cited finding.",order:10});
+ const withMeta=JSON.stringify({message_id:"msg-000001",speaker:"assistant",content:"A cited finding.",order:10,
+  sources:[{n:1,url:"https://example.org/research",title:"Study",inline:true}],consulted_sources:2});
+ const older=C.parseJsonl(plain),enriched=C.parseJsonl(withMeta);
+ const outline=C.makeOutline(C.makeModel(older,null,{folder:"test/"}));
+ assert.equal(C.sourceFingerprint(older),C.sourceFingerprint(enriched),"metadata must not alter canonical content fingerprint");
+ assert.equal(enriched[0].sources[0].n,1);
+ assert.equal(enriched[0].consulted_sources,2);
+ assert.equal(C.makeModel(enriched,outline,{folder:"test/"}).sourceMismatch,false);
+ const changed=C.parseJsonl(JSON.stringify({message_id:"msg-000001",speaker:"assistant",content:"A cited finding.[來源 1]",order:10,
+  sources:[{n:1,url:"https://example.org/research",title:"Study",inline:true}]}));
+ const migrated=C.makeModel(changed,outline,{folder:"test/"});
+ assert.equal(migrated.sourceMismatch,true,"changing source text must require reconciliation");
+ assert.throws(()=>C.makeOutline(migrated),/指紋不符/);
+});
+test("source display produces validated URL anchors and preserves inline citation text safely",()=>{
+ const element=(tag)=>({
+  tagName:tag,childNodes:[],className:"",href:"",rel:"",target:"",title:"",
+  append(...nodes){this.childNodes.push(...nodes)},
+  set textContent(v){this.childNodes=[{nodeType:3,textContent:String(v)}]},
+  get textContent(){return this.childNodes.map(x=>x.textContent||"").join("")}
+ });
+ const document={createElement:element,createTextNode:text=>({nodeType:3,textContent:String(text)})};
+ const window={};vm.runInNewContext(js.sourceLinks,{window,document,URL});
+ const ui=window.ATSourceLinks;
+ const msg={content:"A [來源 1、2] B [來源：未取得網址]",sources:[
+  {n:1,url:"https://example.org/a",title:"Study"},
+  {n:2,url:"javascript:alert(1)",title:"Malicious"}],consulted_sources:2};
+ assert.equal(ui.entries(msg).length,1);
+ const root=element("div");ui.appendMarkers(root,msg.content,ui.entries(msg));
+ const rendered=root.textContent;
+ assert.match(rendered,/來源 1/);assert.match(rendered,/來源 2（無網址）/);
+ const nodes=(n)=>[n,...(n.childNodes||[]).flatMap(nodes)];
+ const links=nodes(root).filter(n=>n.tagName==="a");
+ assert.equal(links.length,1);
+ assert.equal(links[0].href,"https://example.org/a");
+ assert.equal(links[0].rel,"noopener noreferrer");
+ const panel=ui.panel(msg,async()=>[{url:"https://docs.example.net/",title:"Documentation"}]);
+ assert.ok(panel);
+ const details=nodes(panel).filter(n=>n.tagName==="details");
+ assert.equal(details.length,2,"cited and merely consulted sources should be separate sections");
+ assert.equal(ui.validUrl("data:text/html,hi"),null);
+});
+test("web source panel is wired without importing the extension",()=>{
+ assert.match(js.html,/source-links-ui\.js/);
+ assert.match(js.app,/loadConsultedSources/);
+ assert.match(js.app,/attachSourceDetails/);
+ assert.match(js.core,/consulted_sources:/);
 });

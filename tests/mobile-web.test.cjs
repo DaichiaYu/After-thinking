@@ -301,6 +301,7 @@ test("source display produces validated URL anchors and preserves inline citatio
  const element=(tag)=>({
   tagName:tag,childNodes:[],className:"",href:"",rel:"",target:"",title:"",
   append(...nodes){this.childNodes.push(...nodes)},
+  addEventListener(){},
   set textContent(v){this.childNodes=[{nodeType:3,textContent:String(v)}]},
   get textContent(){return this.childNodes.map(x=>x.textContent||"").join("")}
  });

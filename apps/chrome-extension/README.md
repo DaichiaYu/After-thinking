@@ -756,3 +756,9 @@ The tagging page has a desktop-first editor layout: global navigation on top, a 
 - The plugin interface is still intended for Chrome on desktop. A separate mobile-capable GitHub-backed display/editor web app is **not** included in this branch.
 
 The original capture and attachment logic is otherwise unchanged. **Validation boundary:** source/syntax/contracts are checked in this implementation branch, but hands-on browser regression testing with captured conversations and a disposable GitHub analysis repository is still required before production merging.
+
+## Source links: citations and consulted pages
+
+Capture now preserves verified HTTP(S) source URLs for AI answers in `source/conversation.jsonl` as `sources[]`, with numbered `[來源 n]` markers scoped to each message. Pages the AI consulted without an inline citation are kept in optional `source/consulted-sources.jsonl` rather than being treated as proof for any sentence. The tagging workspace and the standalone browser editor display source badges, safe clickable URLs, and on-demand consulted pages.
+
+**Gemini limitation:** Source chips without a verified URL remain explicitly unresolved. A recorder-to-answer heuristic is intentionally disabled until live tests prove it matches the *same conversation*. Previously captured sources may require re-capture. If adding markers changes conversation text, existing `outline.json` fingerprints no longer match, so the editor blocks overwriting until the source is reconciled; there is no automatic silent migration. See [source format](../../docs/source-format.md) and [Issue #40](https://github.com/DaichiaYu/After-thinking/issues/40).

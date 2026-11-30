@@ -61,6 +61,7 @@ async function simulate({ warning = false, auto = true, existing = false, repoOk
     buildJsonl() { return "jsonl"; }, buildMetadata() { return "metadata"; },
     buildState() { return "state"; }, CORRECTIONS_TEMPLATE: "corrections",
     async repoGuideFiles() { return []; }, buildCaptureEntry() { return {}; },
+    consultedFileEntries() { return []; },
     async commitFiles() { commits++; }, upsertCaptureRow(rows, entry) { return [...rows, entry]; },
     navigator: { clipboard: { async writeText() {} } }
   };

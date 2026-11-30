@@ -2136,12 +2136,11 @@ async function finalizeCapture(tabId, platform, page) {
       const raws = inj && inj.result;
       page.recorder = raws ? (raws.length ? "active" : "active_empty") : "not_loaded";
       if (raws && raws.length) applyGeminiTimes(page, conversationId, parseGeminiRecorded(raws));
-      let initTexts = [];
-      try {
-        const [ini] = await chrome.scripting.executeScript({ target: { tabId }, func: readGeminiInitScripts });
-        initTexts = (ini && ini.result) || [];
-      } catch (e) {}
-      try { applyGeminiSources(page, raws || [], initTexts); } catch (e) { page.source_probe = { recorder: page.recorder, error: String(e && e.message || e).slice(0, 120) }; }
+      // The experimental recorder-to-answer matcher has not been verified against
+      // the current Gemini conversation. Keep unresolved chip markers instead of
+      // silently attributing URLs that may belong to a different conversation.
+      // Explicit links already attached to the visible answer are still retained.
+      page.source_probe = { recorder: page.recorder, source_matching: "disabled_unverified" };
     } catch (e) { page.recorder = "error"; page.source_probe = { recorder: "error" }; }
   }
   const dl = await downloadAttachments(tabId, page.items);

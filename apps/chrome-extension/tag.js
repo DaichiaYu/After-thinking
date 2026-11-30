@@ -211,6 +211,8 @@ function parseJsonl(text) {
     id: r.message_id || "line-" + (n + 1),
     speaker: r.speaker === "author" || r.speaker === "assistant" ? r.speaker : "external",
     content: typeof r.content === "string" ? r.content : "",
+    sources: Array.isArray(r.sources) ? r.sources.filter(x=>x&&typeof x.url==="string"&&/^https?:\/\//i.test(x.url)).map(x=>({n:x.n,url:x.url,title:x.title||null,inline:x.inline===true})):[],
+    consulted_sources: Number.isSafeInteger(r.consulted_sources)&&r.consulted_sources>0?r.consulted_sources:0,
     ts: r.timestamp || null,
     pid: r.platform_message_id || null,
     attachments: Array.isArray(r.attachments) ? r.attachments.filter(a => a && typeof a === "object").map(a => ({
@@ -1147,6 +1149,27 @@ function alsoChips(i, line) {
   });
 }
 
+const consultedSourceCache=new Map();
+async function loadConsultedForMessage(m){
+  const c=ctx;if(!c)throw Error("沒有開啟的對話");
+  const key=c.kind==="repo"?config.repo+"|"+branch+"|"+c.folder:c.kind==="directory"?c.localHandle:null;
+  if(!key)throw Error("請用 GitHub 或授權本機資料夾開啟這段對話，才能讀取獨立參考清單");
+  if(!consultedSourceCache.has(key)){
+    const promise=(async()=>{
+      let text=null;
+      if(c.kind==="repo")text=await readRawFile(config,branch,c.folder+"source/consulted-sources.jsonl");
+      else text=await ATLocalFolder.read(c.localHandle,"source/consulted-sources.jsonl",true);
+      return text?text.split(/\r?\n/).filter(x=>x.trim()).map(x=>JSON.parse(x)):[];
+    })();
+    consultedSourceCache.set(key,promise);
+    promise.catch(()=>consultedSourceCache.delete(key));
+  }
+  const records=await consultedSourceCache.get(key);
+  if(ctx!==c)return[];
+  return records.filter(x=>x.message_id===m.id||(m.pid&&x.platform_message_id===m.pid))
+    .flatMap(x=>Array.isArray(x.sources)?x.sources:[]);
+}
+
 function msgRow(i, alsoIn) {
   const m = msgs[i];
   const multi = S.mode === "multi";
@@ -1233,6 +1256,7 @@ function msgRow(i, alsoIn) {
     line1.append(el("span", { class: "turn hint" }, T("tag.possible_turn_program_hint", hintReasons(i).map((r) => HINT_TEXT[r]).join(T("common.list_sep"))), ok, x));
   }
   if (UI.moved.has(i)) line1.append(el("span", { class: "moved", text: T("tag.source_changed_please_confirm") }));
+  line1.append(ATSourceLinks.badge(m));
   // 關鍵段落：在段落的第一則標出範圍，可以整段移除
   if (range && range[0] === i) {
     const x = el("button", { "aria-label": T("tag.remove_key_range", pad(range[0]), pad(range[1])), text: "×" });
@@ -1304,7 +1328,11 @@ function msgRow(i, alsoIn) {
   const text = m.content || T("tag.attachment_only");
   const long = text.length > limit;
   const open = !!UI.exp[i];
-  body.append(el("div", { class: "text", text: long && !open ? text.slice(0, limit) + "…" : text }));
+  const contentEl=el("div",{class:"text"});
+  ATSourceLinks.appendMarkers(contentEl,long&&!open?text.slice(0,limit)+"…":text,ATSourceLinks.entries(m));
+  body.append(contentEl);
+  const sourcePanel=ATSourceLinks.panel(m,loadConsultedForMessage);
+  if(sourcePanel)body.append(sourcePanel);
 
   // AI 引用的來源網址：預設收起，點開是可回到原網頁的清單
   if (m.sources && m.sources.length) {

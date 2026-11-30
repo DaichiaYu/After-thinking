@@ -159,3 +159,11 @@ Grok 回覆裡的 `<grok:render …>` 標籤在擷取時也已拿掉（`capture.
 `outline.json` 第 6 版可多出 `section_key_points[]`：它記錄作者指定的 **AI 回覆內某個 Markdown 小節**，包含 `message_id`、`message_fingerprint`（整則訊息指紋）、`heading`、`level`、`heading_start`、`section_end`、`section_fingerprint` 與 `origin`。這是「局部關鍵」，不代表整則 AI 回覆皆重要。分析時應回到 `source/conversation.jsonl` 閱讀該節內容，不能只憑標題猜測結論。
 
 讀取前請先核對訊息及小節指紋。不匹配的小節保存在 `unmatched_section_key_points[]`，不能擅自對應到相似標題。舊版沒有這兩個欄位是正常情況，不影響原有標記。
+
+## AI 引用的來源網址（Source links）
+
+- 在新的 `source/conversation.jsonl` 裡，AI 訊息可包含 `sources: [{n,url,title,inline}]`，其中 `[來源 n]` 對應**同一則訊息**的 `sources[].n`。數字跨訊息不共用；多個引用可寫成 `[來源 1、2]`。
+- `[來源：未取得網址]` 代表擷取時無法確認網站地址。不要根據標題猜測或虛構來源；過去的紀錄可能只有 `[來源]`，同樣不表示網址已保存。
+- `source/consulted-sources.jsonl` 是可選的獨立檔案。一行一則 AI 訊息，含 `message_id`、`platform_message_id` 與 `sources: [{url,title}]`；這是 AI 曾查詢或參考的網頁，**不代表特定句子引用它**。原訊息僅保存 `consulted_sources` 數量，節省標記時的讀取量。
+- `metadata.yaml` 的 `capture.source_links` 記錄 `total/consulted/unresolved` 統計；`capture.source_probe` 僅供故障排查。遇到來源變動或舊 `outline.json` 指紋不符時，停止覆寫並要求人工核對。
+- 引用網址是外部證據線索，不能直接推斷為人類、AI 或外部首先提出該觀點，也不能推斷使用者已同意 AI 的結論。引用歸屬、觀點來源及作者採納程度分開分析。

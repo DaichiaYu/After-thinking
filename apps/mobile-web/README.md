@@ -66,3 +66,9 @@ node --test tests/mobile-web.test.cjs
 
 GitHub Actions 測試及部署流程：`.github/workflows/mobile-pages.yml`。
 GitHub Pages 發布流程：`.github/workflows/mobile-pages.yml`。
+
+## AI 引用網址與可追溯來源
+
+新版擷取的 AI 訊息會保留 `sources[]`，標記頁可以直接點擊同一則回答的 `[來源 n]`，並展開來源網址清單。AI 只參考過、未直接引用的網頁會另外存成 `source/consulted-sources.jsonl`，需要時才從 GitHub 或已授權的本機資料夾讀取；不會把參考清單當成逐句引用。缺少網址時會顯示未取得，不會推測。
+
+舊對話重新擷取時，若新增來源標記使原文內容指紋不同，既有 `outline.json` 會暫停覆寫，須核對後重新整理；**只新增 `sources[]` 欄位、沒有改原文文字時，不影響原文指紋**。Gemini 的不可靠網址比對暫不啟用。

@@ -1146,7 +1146,7 @@ function alsoChips(i, line) {
 const consultedSourceCache=new Map();
 async function loadConsultedForMessage(m){
   const c=ctx;if(!c)throw Error("沒有開啟的對話");
-  const key=c.kind==="repo"?config.repo+"|"+branch+"|"+c.folder:c.kind==="directory"?"local:"+c.localHandle.name:null;
+  const key=c.kind==="repo"?config.repo+"|"+branch+"|"+c.folder:c.kind==="directory"?c.localHandle:null;
   if(!key)throw Error("請用 GitHub 或授權本機資料夾開啟這段對話，才能讀取獨立參考清單");
   if(!consultedSourceCache.has(key)){
     const promise=(async()=>{

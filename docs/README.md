@@ -15,3 +15,5 @@ Stage-specific rules live only in `../specs/`. Do not duplicate Stage inputs, sc
 - `example-workspace.md` — pointer to the filled example workspace.
 
 Starter files are under `../templates/`; a complete example is under `../examples/simple-discussion/`.
+
+- [Conversation identity, snapshot revisions and generated catalog](conversation-catalog.md): capture-layer identity and cross-snapshot discovery, separate from six-stage source revision.

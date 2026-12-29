@@ -9,7 +9,7 @@ This branch adds an **optional, user-authorized workflow** for a computer-use ag
 3. Leave **「擷取完整就自動上傳 GitHub」** enabled (default), click **「擷取並上傳 GitHub」**, and grant Chrome permission for the selected AI website. The extension opens the exact original conversation on desktop Chrome, where the user must already be signed in.
 4. The existing `captureViaApi` / `captureConversation` and `finalizeCapture` functions read messages and attempt to recover attachments.
 5. The agent capture page displays the platform, conversation ID, message counts, method and warnings. **If there are no warnings, the one-click action proceeds directly to private GitHub upload.**
-6. If there are warnings or auto-upload was intentionally unchecked, review and click **「確認上傳 GitHub（不下載 ZIP）」**. The existing `checkRepo`, `commitFiles`, `buildJsonl`, `buildMetadata`, `buildState` and `repoGuideFiles` create a new private repository workspace.
+6. If there are warnings or auto-upload was intentionally unchecked, review and click **「確認上傳 GitHub（不下載 ZIP）」**. The shared capture planner compares the private repository at a pinned branch parent, reuses exact source or saves a new independent snapshot, and returns the actual folder. See [conversation catalog](../../docs/conversation-catalog.md).
 7. Read the on-screen result JSON, verify `phase: success`, `ok: true` and `result.github_url`, then report the GitHub folder. A separate desktop tagging link remains available.
 
 The page also accepts a prefilling URL in `chrome-extension://<your-extension-id>/agent.html?url=<encoded-original-url>`, **but does not automatically start capture or upload on page load**. An agent still has to press the buttons and accept permissions.
@@ -20,7 +20,7 @@ When the user says "download/capture/save/backup this conversation" or 「下載
 
 The agent page emits machine-readable JSON in `<pre data-at-role="agent-status">`. During the task it reports `phase` values such as `capturing`, `review_required`, `uploading`, `success`, `capture_failed` or `upload_failed`. A verified success includes `ok: true` and a `result` object with `repo`, `folder`, `github_url`, `messages`, attachment totals and warnings. The result is also visible in `#result-json` for agents that can read the page but not the extension state.
 
-Never assert GitHub success from the existence of a ZIP. Never fall back to ZIP on error, auto-accept missing data, invent private URLs from public share IDs or generate a duplicate folder to avoid conflicts.
+Never assert GitHub success from the existence of a ZIP. Never fall back to ZIP on error, auto-accept missing data, invent private URLs from public share IDs or generate a duplicate folder to avoid conflicts. Report exact existing archive reuse separately from a newly written capture; when workspace_pending is true no new analysis state was created.
 
 ## Where to get the original URL
 
@@ -48,7 +48,7 @@ For an agent-driven trial, ask a *locally connected computer-use agent* to navig
 - Page redirect/mismatch causes capture to stop rather than importing an unrelated conversation.
 - Auto-upload happens **only** after pressing **擷取並上傳 GitHub** and only when no warnings are present; any capture warning pauses for review.
 - Credentials stay in the extension's existing local storage; the exported JSON result does not contain the GitHub token.
-- **Only new workspaces**: an existing folder causes a safe failure. Never change the folder name silently to avoid a conflict; preserve existing outlines and analysis.
+- **Re-capture protection**: a verified same-conversation capture reuses identical material or allocates a new unoccupied snapshot folder. A different/unverified conversation at the requested path causes a safe failure. The machine result includes reused/recapture_kind and matched_older_snapshot, latest_folder, workspace_pending when applicable. Never invent another ID to bypass an unrelated conflict; preserve all existing outlines and analysis.
 - Chrome web session must already be logged in. No session/account switching, CAPTCHA bypass or 2FA automation is implemented.
 - The existing per-platform parsers may change when the AI sites change; count/attachments/scroll warnings need real-world verification.
 - Gemini's earlier-message capture and recovered original timestamps may still vary depending on page loading.

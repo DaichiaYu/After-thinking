@@ -175,7 +175,7 @@ async function showPreviousCaptures(config, platform, conversationId, nowCount) 
       const diff = nowCount - r.messages;
       const line = document.createElement("div");
       line.textContent = date + (r.mode === "batch" ? "批量" : "單段") + "擷取 " + r.messages + " 則，存在 " + r.folder +
-        (diff > 0 ? "。之後多了 " + diff + " 則" : diff === 0 ? "。目前沒有新訊息" : "") +
+        (diff > 0 ? "。本次多 " + diff + " 則（待比對）" : diff === 0 ? "。訊息數相同（內容仍需比對）" : "") +
         (r.outline_updated_at ? "。已標記" : "") + " ";
       // 從原對話回到標記頁
       const go = document.createElement("button");
@@ -381,13 +381,10 @@ async function main() {
       if (!check.ok) throw new Error(check.message);
       const root = normalizeRoot(config.root);
       const folder = root + prepared.id + "/";
-      if (await pathExists(config, check.branch, folder)) {
-        throw new Error("倉庫裡已經有「" + folder + "」。為了不覆蓋既有的分析，請換一個討論編號。（接續更新同一段對話會在之後的版本支援）");
-      }
       pending = { ...prepared, branch: check.branch, folder };
       document.getElementById("confirm-text").textContent =
         "即將上傳 " + prepared.kept.length + " 則訊息到 " + config.repo + "（私人倉庫）的 " + folder +
-        "，會建立 4 個檔案：conversation.jsonl、metadata.yaml、state.yaml、corrections.yaml。確定嗎？";
+        "。已有相同內容時沿用原擷取；內容或附件有異動時另存版本，不覆蓋既有原文、標記與分析。確定嗎？";
       confirmBox.hidden = false;
       status.textContent = "";
     } catch (e) {
@@ -407,25 +404,27 @@ async function main() {
     if (!pending) return;
     event.target.disabled = true;
     status.textContent = "上傳中…";
-    const { id, kept, branch, folder } = pending;
+    const { id, kept, branch, folder: preferredFolder } = pending;
     try {
-      const files = [
-        ...filesFor(kept).map((f) => ({ path: folder + "source/" + f.path, base64: f.base64 })),
-        { path: folder + "source/conversation.jsonl", content: buildJsonl(kept) },
-        ...consultedFileEntries(folder, kept),
-        { path: folder + "source/metadata.yaml", content: buildMetadata(kept.length, items.length, platform, page) },
-        { path: folder + "state.yaml", content: buildState(config, id) },
-        { path: folder + "corrections.yaml", content: CORRECTIONS_TEMPLATE }
+      const sourceFiles = [
+        ...filesFor(kept).map(f => ({ path: "source/" + f.path, base64: f.base64 })),
+        { path: "source/conversation.jsonl", content: buildJsonl(kept) },
+        ...consultedFileEntries("", kept),
+        { path: "source/metadata.yaml", content: buildMetadata(kept.length, items.length, platform, page) }
       ];
-      // 記到擷取紀錄，之後批量擷取和這個視窗都會知道這段抓過了（提交當下從最新版本讀）
-      const entry = conversationId
-        ? buildCaptureEntry(platform, conversationId, page.title, page.url, folder, kept, page, "manual_click") : null;
-      files.push(...await repoGuideFiles(config, branch));
-      await commitFiles(config, branch, files,
-        "After-thinking: capture " + id + " (" + platform + ", " + kept.length + " messages)",
-        entry ? (rows) => upsertCaptureRow(rows, entry) : null);
+      const entry = buildCaptureEntry(platform, conversationId, page.title, page.url, preferredFolder, kept, page, "manual_click");
+      const result = await commitCapturedSnapshot(config, branch, {
+        entry, sourceFiles,
+        workspace: actualFolder => {
+          const actualId = actualFolder.slice(normalizeRoot(config.root).length).replace(/\/$/, "");
+          return [{path:actualFolder+"state.yaml",content:buildState(config,actualId)},
+            {path:actualFolder+"corrections.yaml",content:CORRECTIONS_TEMPLATE}];
+        },
+        message: "After-thinking: capture " + id + " (" + platform + ", " + kept.length + " messages)"
+      });
+      const folder = result.folder;
       confirmBox.hidden = true;
-      status.textContent = "已上傳 " + kept.length + " 則訊息到 " + config.repo + " 的 " + folder;
+      status.textContent = captureOutcomeText(result) + "；" + kept.length + " 則訊息：" + config.repo + " / " + folder;
       const url = "https://github.com/" + config.repo + "/tree/" + encodeURIComponent(branch) + "/" +
         folder.split("/").filter(Boolean).map(encodeURIComponent).join("/");
       openResult.hidden = false;

@@ -54,7 +54,7 @@ const html = fs.readFileSync(path.join(dir, "agent.html"), "utf8");
 const popupHtml = fs.readFileSync(path.join(dir, "popup.html"), "utf8");
 const popupJs = fs.readFileSync(path.join(dir, "popup.js"), "utf8");
 const agentJs = fs.readFileSync(path.join(dir, "agent.js"), "utf8");
-for (const filename of ["github.js", "capture.js", "guide.js", "agent-url.js", "agent.js"]) {
+for (const filename of ["capture-revisions.js", "github.js", "capture.js", "guide.js", "agent-url.js", "agent.js"]) {
   assert.ok(html.includes('src="' + filename + '"'), "Missing agent script " + filename);
 }
 assert.ok(manifest.optional_host_permissions.includes("https://chatgpt.com/*"));
@@ -63,7 +63,7 @@ assert.ok(popupHtml.includes('id="open-agent"'));
 assert.ok(popupJs.includes('getURL("agent.html")'));
 assert.ok(agentJs.includes("chrome.permissions.request"));
 assert.ok(agentJs.includes("chrome.scripting.executeScript"));
-assert.ok(agentJs.includes("commitFiles("));
+assert.ok(agentJs.includes("commitCapturedSnapshot("));
 assert.ok(html.includes('id="auto-upload"'), "Agent auto-upload toggle missing");
 assert.ok(html.includes('data-at-action="capture-to-github"'), "Agent primary action marker missing");
 assert.ok(html.includes('id="result-json"'), "Agent machine result output missing");

@@ -236,26 +236,27 @@
       const repoStatus = await checkRepo(config);
       if (!repoStatus.ok) throw new Error(repoStatus.message);
       const root = normalizeRoot(config.root);
-      const folder = root + id + "/";
-      if (await pathExists(config, repoStatus.branch, folder))
-        throw new Error("這段資料夾已存在，為保護既有標記已停止。請回報使用者，不要自行換 ID 建立重複副本。");
-      const validAttachments = attachmentFiles.filter((f) => /^attachments\/[^/]+$/.test(f.path));
-      const files = [
-        ...validAttachments.map((f) => ({ path: folder + "source/" + f.path, base64: f.base64 })),
-        { path: folder + "source/conversation.jsonl", content: buildJsonl(page.items) },
-        ...consultedFileEntries(folder, page.items),
-        { path: folder + "source/metadata.yaml", content: buildMetadata(page.items.length, page.items.length, target.platform, page, "agent_url") },
-        { path: folder + "state.yaml", content: buildState(config, id) },
-        { path: folder + "corrections.yaml", content: CORRECTIONS_TEMPLATE },
-        ...await repoGuideFiles(config, repoStatus.branch)
+      const preferredFolder = root + id + "/";
+      const validAttachments = attachmentFiles.filter(f => /^attachments\/[^/]+$/.test(f.path));
+      const sourceFiles = [
+        ...validAttachments.map(f => ({ path: "source/" + f.path, base64: f.base64 })),
+        { path: "source/conversation.jsonl", content: buildJsonl(page.items) },
+        ...consultedFileEntries("", page.items),
+        { path: "source/metadata.yaml", content: buildMetadata(page.items.length, page.items.length, target.platform, page, "agent_url") }
       ];
       const entry = buildCaptureEntry(target.platform, target.conversation_id, page.title,
-        target.url, folder, page.items, page, "agent_url");
-      setStatus("正在將已確認的對話與附件上傳 GitHub…");
-      await commitFiles(config, repoStatus.branch, files,
-        "After-thinking: agent capture " + id + " (" + target.platform + ", " + page.items.length + " messages)",
-        (rows) => upsertCaptureRow(rows, entry));
-
+        target.url, preferredFolder, page.items, page, "agent_url");
+      setStatus("正在將已確認的對話與附件比對及保存至 GitHub…");
+      const result = await commitCapturedSnapshot(config, repoStatus.branch, {
+        entry,sourceFiles,
+        workspace: actualFolder => {
+          const actualId = actualFolder.slice(root.length).replace(/\/$/,"");
+          return [{path:actualFolder+"state.yaml",content:buildState(config,actualId)},
+            {path:actualFolder+"corrections.yaml",content:CORRECTIONS_TEMPLATE}];
+        },
+        message: "After-thinking: agent capture " + id + " (" + target.platform + ", " + page.items.length + " messages)"
+      });
+      const folder = result.folder;
       const url = "https://github.com/" + config.repo + "/tree/" +
         encodeURIComponent(repoStatus.branch) + "/" +
         folder.split("/").filter(Boolean).map(encodeURIComponent).join("/");
@@ -265,15 +266,17 @@
         attachments_saved: (page.attachment_report || {}).saved || 0,
         attachments_total: (page.attachment_report || {}).total || 0,
         warnings, repo: config.repo, folder, github_url: url,
+        reused: result.reused, recapture_kind: result.recapture_kind, matched_older_snapshot: result.matched_older_snapshot,
+        latest_folder: result.latest_folder, workspace_pending: result.workspace_pending, commit_sha: result.commit_sha,
         desktop_tag_url: chrome.runtime.getURL("tag.html?folder=" + encodeURIComponent(folder))
       };
-      el("result-text").textContent = "成功上傳 " + page.items.length + " 則訊息至 " + config.repo + " / " + folder;
+      el("result-text").textContent = captureOutcomeText(result) + "；" + page.items.length + " 則訊息：" + config.repo + " / " + folder;
       el("result-json").textContent = JSON.stringify(outcome, null, 2);
       machine.ok = true;
       machine.result = outcome;
       el("done").hidden = false;
       el("review").hidden = true;
-      setStatus("擷取及上傳成功。Agent 請依據下方 JSON 回報 GitHub 路徑。", "success");
+      setStatus(captureOutcomeText(result) + "。Agent 請依據下方 JSON 回報實際 GitHub 路徑。", "success");
     } catch (e) {
       setStatus("上傳未完成：" + (e.message || String(e)) + "\n不會主動覆蓋既有資料。", "upload_failed");
     } finally {

@@ -26,10 +26,10 @@ let guideDone = false;     // 這次已經確認過根目錄的 AGENTS.md
 
 // 讀寫 index 的函式在 github.js（readCaptureIndex、upsertCaptureRow）
 
-async function commitWithRetry(files, message, updateIndex) {
+async function commitWithRetry(request) {
   const waits = [15000, 60000];
   for (let attempt = 0; ; attempt++) {
-    try { return await commitFiles(config, branch, files, message, updateIndex); }
+    try { return await commitCapturedSnapshot(config, branch, request); }
     catch (e) {
       if (attempt >= waits.length) throw e;
       $("current").textContent = "上傳失敗（" + e.message + "），" + waits[attempt] / 1000 + " 秒後重試…";
@@ -101,7 +101,7 @@ async function init() {
     if (!check.ok) throw new Error(check.message);
     branch = check.branch;
     index = await readCaptureIndex(config, branch);
-    capturedIds = new Set(index.map(captureKey));
+    capturedIds = new Set(index.map(ATCaptureRevision.rowIdentity).filter(Boolean));
     $("repo-status").textContent = config.repo + "（私人倉庫，分支 " + branch + "）｜已經擷取過 " + capturedIds.size + " 段對話";
     $("list").disabled = false;
     $("load-projects").disabled = false;
@@ -142,7 +142,7 @@ function renderChats() {
 
 // 例如「已擷取 10/25（批量）」；同一段抓過好幾次時顯示最近一次
 function capturedLabel(key) {
-  const rows = index.filter((r) => captureKey(r) === key);
+  const rows = index.filter((r) => ATCaptureRevision.rowIdentity(r) === key);
   if (!rows.length) return "";
   const last = rows.reduce((a, b) => (a.captured_at > b.captured_at ? a : b));
   const d = new Date(last.captured_at);
@@ -153,7 +153,7 @@ function capturedLabel(key) {
 function updateSummary() {
   const done = chats.filter((c) => capturedIds.has(chatKey(c))).length;
   const picked = selected.filter(Boolean).length;
-  $("summary").textContent = "找到 " + chats.length + " 段對話：已擷取 " + done + " 段（灰色，預設不勾），這次要抓 " + picked + " 段";
+  $("summary").textContent = "找到 " + chats.length + " 段對話：已擷取 " + done + " 段（灰色，預設不勾；可自行勾選重新比對），這次要抓 " + picked + " 段";
   $("start").disabled = picked === 0;
   $("start").textContent = picked ? "開始擷取 " + picked + " 段" : "開始擷取";
 }
@@ -322,21 +322,22 @@ async function uploadCapture(chat, page, attachmentFiles) {
   const items = page.items;
   const entry = buildCaptureEntry(platform, chat.id, chat.title, chat.url, folder, items, page, "batch");
   if (chat.project) entry.project = chat.project;
-  const files = [
-    { path: folder + "source/conversation.jsonl", content: buildJsonl(items) },
-    ...consultedFileEntries(folder, items),
-    { path: folder + "source/metadata.yaml", content: buildMetadata(items.length, items.length, platform, page, "batch") },
-    ...attachmentFiles.map((f) => ({ path: folder + "source/" + f.path, base64: f.base64 }))
+  const sourceFiles = [
+    { path: "source/conversation.jsonl", content: buildJsonl(items) },
+    ...consultedFileEntries("", items),
+    { path: "source/metadata.yaml", content: buildMetadata(items.length, items.length, platform, page, "batch") },
+    ...attachmentFiles.map(f => ({ path: "source/" + f.path, base64: f.base64 }))
   ];
-  if (!guideDone) files.push(...await repoGuideFiles(config, branch));
-  // 擷取紀錄在提交當下從最新版本讀（別的頁面可能剛寫過，例如標記頁）
-  let latest = null;
-  await commitWithRetry(files, "After-thinking inbox: " + platform + " " + chat.id + " (" + items.length + " messages)",
-    (rows) => (latest = upsertCaptureRow(rows, entry)));
+  const result = await commitWithRetry({
+    entry, sourceFiles, updateGuide: !guideDone,
+    message: "After-thinking inbox: " + platform + " " + chat.id + " (" + items.length + " messages)"
+  });
   guideDone = true;
-  index = latest || upsertCaptureRow(index, entry);
+  index = result.rows;
   capturedIds.add(chatKey(chat));
-  return entry;
+  return { ...result.entry, reused: result.reused, recapture_kind: result.recapture_kind,
+    matched_older_snapshot: result.matched_older_snapshot, latest_folder: result.latest_folder };
+
 }
 
 // ChatGPT：打開對話後直接向網站讀完整資料（不用捲動）；讀不到才改用捲動讀取
@@ -390,6 +391,7 @@ async function runBatch(queue) {
   const failures = [];
   let ok = 0;
   let dated = 0;
+  let reused = 0, earlier = 0;
   let missingAtts = 0;
   const show = (i, current) => {
     const pct = Math.round((i / queue.length) * 100);
@@ -408,6 +410,8 @@ async function runBatch(queue) {
     try {
       const entry = await captureOne(chat);
       ok++;
+      if (entry.reused) reused++;
+      if (entry.matched_older_snapshot) earlier++;
       if (entry.started_at) dated++;
       missingAtts += entry.attachments_missing || 0;
     } catch (e) {
@@ -426,7 +430,7 @@ async function runBatch(queue) {
   }
   lastFailures = failures.map((f) => f.chat);
   const skipped = stopRequested ? queue.length - ok - failures.length : 0;
-  $("done-text").textContent = "完成：成功 " + ok + " 段，失敗 " + failures.length + " 段" +
+  $("done-text").textContent = "完成：成功處理 " + ok + " 段（沿用相同擷取 " + reused + " 段，其中較早版本 " + earlier + " 段），失敗 " + failures.length + " 段" +
     (skipped ? "，因為按了停止而沒抓 " + skipped + " 段" : "") + "。目前總共擷取過 " + capturedIds.size + " 段對話。" +
     (ok ? "找到原始時間的有 " + dated + " 段" + (dated < ok ? "（其他放在 inbox/undated/）" : "") + "。" : "") +
     (missingAtts ? "有 " + missingAtts + " 個附件沒拿到原檔，訊息裡標成「未取得原檔」。" : "");

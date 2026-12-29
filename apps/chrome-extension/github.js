@@ -125,9 +125,9 @@ async function pathExists(config, branch, path) {
 // 分支在這期間被別人更新（422）時，重新讀、重新算，最多試 4 次。
 // updates（可省略）：[{ path, fn }]，其他也要「提交當下從最新版本讀、再改」的檔案（例如 inbox/labels.json）。
 // fn(目前內容或 null) => 新內容，或 null 表示不改。
-async function commitFiles(config, branch, files, message, updateIndex, updates) {
+async function commitFiles(config, branch, files, message, updateIndex, updates, planFiles) {
   for (let attempt = 0; ; attempt++) {
-    try { return await commitOnce(config, branch, files, message, updateIndex, updates); }
+    try { return await commitOnce(config, branch, files, message, updateIndex, updates, planFiles); }
     catch (e) {
       if (!e.conflict || attempt >= 3) throw e;
       await new Promise((r) => setTimeout(r, 1000 + attempt * 1500));
@@ -135,7 +135,7 @@ async function commitFiles(config, branch, files, message, updateIndex, updates)
   }
 }
 
-async function commitOnce(config, branch, files, message, updateIndex, updates) {
+async function commitOnce(config, branch, files, message, updateIndex, updates, planFiles) {
   const repo = "/repos/" + config.repo;
   const ref = await gh(config.token, "GET", repo + "/git/ref/heads/" + encodeURIComponent(branch));
   if (ref.status === 404 || ref.status === 409) throw new Error("倉庫是空的或找不到分支「" + branch + "」。請先在 GitHub 上為倉庫建立一個 README。");
@@ -143,7 +143,9 @@ async function commitOnce(config, branch, files, message, updateIndex, updates) 
   const parentSha = ref.json.object.sha;
   const parent = await gh(config.token, "GET", repo + "/git/commits/" + parentSha);
   if (!parent.ok) throw new Error("讀取最新提交失敗（" + parent.status + "）");
-  files = files.slice();
+  // A capture plan must use this exact parent; on a concurrent branch update,
+  // commitFiles calls the planner again rather than replaying a stale folder.
+  files = planFiles ? await planFiles(parentSha, parent.json.tree.sha) : files.slice();
   if (updateIndex) {
     const rows = updateIndex(parseCaptureIndex(await readRawFile(config, parentSha, CAPTURE_INDEX_PATH)));
     if (rows) files.push({ path: CAPTURE_INDEX_PATH, content: serializeCaptureIndex(rows) });
@@ -170,8 +172,8 @@ async function commitOnce(config, branch, files, message, updateIndex, updates) 
     message, tree: tree.json.sha, parents: [parentSha]
   });
   if (!commit.ok) throw new Error("建立提交失敗（" + commit.status + "）");
-  const update = await gh(config.token, "PATCH", repo + "/git/refs/heads/" + encodeURIComponent(branch), { sha: commit.json.sha });
-  if (update.status === 422) { const e = new Error("上傳時倉庫剛好有其他更新，請再試一次。"); e.conflict = true; throw e; }
+  const update = await gh(config.token, "PATCH", repo + "/git/refs/heads/" + encodeURIComponent(branch), { sha: commit.json.sha, force: false });
+  if (update.status === 422 || update.status === 409) { const e = new Error("上傳時倉庫剛好有其他更新，請再試一次。"); e.conflict = true; throw e; }
   if (!update.ok) throw new Error("更新分支失敗（" + update.status + "）");
   return commit.json.sha;
 }
@@ -224,3 +226,47 @@ function upsertCaptureRow(rows, entry) {
 }
 
 const serializeCaptureIndex = (rows) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
+
+
+async function readCaptureTree(config, treeSha) {
+  const r = await gh(config.token, "GET", "/repos/" + config.repo + "/git/trees/" + treeSha + "?recursive=1");
+  if (!r.ok || !Array.isArray(r.json?.tree) || r.json.truncated)
+    throw new Error("無法取得完整倉庫檔案地圖，為避免覆蓋既有擷取，這次未寫入。");
+  return r.json.tree;
+}
+
+// All GitHub capture routes use this entry point. Source files are relative
+// to the requested workspace; allocation, evidence comparison, catalog and
+// capture-log changes are recomputed together for each commit-parent attempt.
+async function commitCapturedSnapshot(config, branch, {entry, sourceFiles, workspace, updateGuide = true, message}) {
+  const check = await checkRepo(config);
+  if (!check.ok) throw new Error(check.message);
+  let result;
+  const commit_sha = await commitFiles(config, branch, [], message, null, null,
+    async (parentSha, treeSha) => {
+      const read = path => readRawFile(config,parentSha,path);
+      const tree = await readCaptureTree(config,treeSha);
+      const rows = ATCaptureRevision.parseJsonl(await read(CAPTURE_INDEX_PATH), CAPTURE_INDEX_PATH, true);
+      result = await ATCaptureRevision.plan({ entry, sourceFiles, workspace, rows, tree, read, parentSha });
+      const files = [...result.files];
+      if (!result.reused) {
+        files.push({path:CAPTURE_INDEX_PATH,content:serializeCaptureIndex(result.rows)});
+        if (updateGuide) files.push(...await repoGuideFiles(config,parentSha));
+      }
+      for (const f of ATCaptureRevision.catalogFiles(result.catalog)) {
+        const current = await read(f.path);
+        ATCaptureRevision.assertOwnedCatalog(f.path,current);
+        if (current !== f.content) files.push(f);
+      }
+      return files;
+    });
+  return { ...result, commit_sha };
+}
+
+function captureOutcomeText(result) {
+  if (!result.reused) return "已保存新擷取（" + result.recapture_kind + "）";
+  let text = "已有相同擷取，未新增副本";
+  if (result.matched_older_snapshot) text += "；比對命中較早版本，最近擷取另存於 " + result.latest_folder;
+  if (result.workspace_pending) text += "；原資料在未分析工作區，沒有另建六階段分析，可先打開標記頁";
+  return text;
+}

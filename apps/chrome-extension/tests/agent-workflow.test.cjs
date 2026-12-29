@@ -9,7 +9,7 @@ const agentCode = fs.readFileSync(path.join(root, "agent.js"), "utf8");
 const ATTarget = require("../agent-url.js");
 const url = "https://claude.ai/chat/422a07fa-4a45-42f4-b249-4cf7945df762";
 
-async function simulate({ warning = false, auto = true, existing = false, repoOk = true } = {}) {
+async function simulate({ warning = false, auto = true, existing = false, reused = false, repoOk = true } = {}) {
   const elements = new Map();
   const handlers = {};
   const element = (id) => {
@@ -62,7 +62,18 @@ async function simulate({ warning = false, auto = true, existing = false, repoOk
     buildState() { return "state"; }, CORRECTIONS_TEMPLATE: "corrections",
     async repoGuideFiles() { return []; }, buildCaptureEntry() { return {}; },
     consultedFileEntries() { return []; },
-    async commitFiles() { commits++; }, upsertCaptureRow(rows, entry) { return [...rows, entry]; },
+    async commitCapturedSnapshot(_config, _branch, request) {
+      if (existing) throw new Error("Existing unrelated folder");
+      const folder = reused ? "inbox/undated/claude-archive/" : "discussions/2026-11-13-claude-422a07fa-r2/";
+      if (!reused) {
+        commits++;
+        assert.ok(request.sourceFiles.every(f => f.path.startsWith("source/")));
+        assert.equal(request.workspace(folder).length,2);
+      }
+      return { folder, reused, recapture_kind: reused ? "identical" : "appended", latest_folder: folder,
+        matched_older_snapshot: false, workspace_pending: reused, commit_sha: "test-sha" };
+    },
+    captureOutcomeText(result) {return result.reused ? "Existing identical" : "Saved version";},
     navigator: { clipboard: { async writeText() {} } }
   };
   vm.runInNewContext(agentCode, context, { filename: "agent.js" });
@@ -94,6 +105,13 @@ async function simulate({ warning = false, auto = true, existing = false, repoOk
   const existing = await simulate({ existing: true });
   assert.equal(existing.commits(), 0, "Existing folder must not be overwritten");
   assert.equal(existing.status().phase, "upload_failed");
+
+  const same = await simulate({reused:true});
+  assert.equal(same.commits(), 0, "Exact reused archive must not create a duplicate workspace");
+  assert.equal(same.status().phase, "success");
+  assert.equal(same.status().result.reused, true);
+  assert.equal(same.status().result.workspace_pending, true);
+  assert.equal(same.status().result.folder,"inbox/undated/claude-archive/");
 
   const noRepo = await simulate({ repoOk: false });
   assert.equal(noRepo.commits(), 0, "Missing private repo must not trigger offline fallback");

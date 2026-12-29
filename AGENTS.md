@@ -11,10 +11,10 @@ This section applies **before any Stage execution** when an agent is asked to sa
 - Supply the user's **original private conversation URL**. A public share/snapshot link is not interchangeable with the user's private URL; never invent a matching private ID.
 - The agent entry's default **「擷取並上傳 GitHub」** action captures and directly uploads when no capture warnings are present. If a warning is present, pause for review and explicit confirmation; do not auto-accept missing messages or attachments.
 - Verify success using the agent page's structured result: `phase: "success"`, `ok: true`, and an actual `github_url`/`folder`. Report message and attachment counts and warnings. Never claim upload succeeded solely because a local file exists or a capture preview appeared.
-- If GitHub is not configured, the target folder already exists, or the upload fails, **report the specific blocker**. Do not silently fall back to ZIP, change repository, generate a duplicate folder, or overwrite analysis.
+- If GitHub is not configured, the target folder collides with a different/unverified conversation, or the upload fails, **report the specific blocker**. Re-capture of a verified existing conversation is compared by the capture planner: report the actual reused or new version folder, including older matches and workspace_pending when present. Do not silently fall back to ZIP, change repository, manufacture another ID to bypass a conflict, or overwrite analysis.
 - Only generate/download a local ZIP when the user explicitly asks for an offline file, ZIP, or file to send elsewhere.
 
-See [Agent capture flow](apps/chrome-extension/AGENT-CAPTURE.md) for the precise UI contract. AT's six analysis stages begin only after capture if explicitly requested.
+See [Agent capture flow](apps/chrome-extension/AGENT-CAPTURE.md) and [conversation identity and catalog](docs/conversation-catalog.md) for the precise UI/data contracts. AT's six analysis stages begin only after capture if explicitly requested.
 
 ## Read order
 

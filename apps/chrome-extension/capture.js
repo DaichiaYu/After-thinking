@@ -1533,6 +1533,7 @@ function buildCaptureEntry(platform, conversationId, title, url, folder, items, 
     updated_at: page.conversation_updated_at || null,
     warnings,
     ...previewQuestions(items),
+    ...ATRetrieval.excerptFields(items),
     captured_at: new Date().toISOString(),
     extension_version: VERSION
   };

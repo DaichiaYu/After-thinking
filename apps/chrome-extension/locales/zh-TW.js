@@ -1,6 +1,12 @@
 // After-thinking Capture UI strings (zh-TW). Every locale file has the same keys.
 // Placeholders: {0} inserts an argument; {0|one|other} picks a word by whether argument 0 equals 1.
 ATI18n.add("zh-TW", {
+  "page.download_handoff": "下載交接版 Markdown",
+  "tag.handoff_downloaded": "已下載原文與已儲存標記的交接版；未儲存草稿未包含。",
+  "tag.handoff_failed": "無法下載交接版：{0}",
+  "list.add_retrieval_previews": "補上檢索摘錄",
+  "list.missing_retrieval_previews": "有 {0} 筆擷取缺少檢索摘錄。",
+  "list.retrieval_previews_finished": "已嘗試補上 {0} 筆檢索摘錄。{1}",
   "common.list_sep": "、",
   "ai.added": "新增{0}：{1}",
   "ai.ai_suggestion": "AI 建議",

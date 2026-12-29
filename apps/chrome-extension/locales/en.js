@@ -1,6 +1,12 @@
 // After-thinking Capture UI strings (en). Every locale file has the same keys.
 // Placeholders: {0} inserts an argument; {0|one|other} picks a word by whether argument 0 equals 1.
 ATI18n.add("en", {
+  "page.download_handoff": "Download Markdown handoff",
+  "tag.handoff_downloaded": "Handoff downloaded with source and saved annotations; unsaved edits are excluded.",
+  "tag.handoff_failed": "Could not download handoff: {0}",
+  "list.add_retrieval_previews": "Backfill retrieval excerpts",
+  "list.missing_retrieval_previews": "{0} capture records lack retrieval excerpts.",
+  "list.retrieval_previews_finished": "Processed retrieval excerpts for {0} records. {1}",
   "common.list_sep": ", ",
   "ai.added": "Added {0}: {1}",
   "ai.ai_suggestion": "AI suggestion",

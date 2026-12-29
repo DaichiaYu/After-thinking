@@ -391,6 +391,7 @@ async function startConversation(outline) {
   computeAnchors();
   defaultState();
   let resolved = null;
+  ctx.savedOutline = outline || null; // exact loaded document, not in-memory draft
   if (outline) { resolved = applyOutline(outline); savedAt = outline.updated_at || null; }
   if (!S.single.name) S.single.name = ctx.title || "";
   if (!S.topics.length) S.topics = [{ id: "A", name: T("tag.topic_a"), note: "" }];
@@ -443,6 +444,7 @@ async function startConversation(outline) {
   $("top-actions").hidden = false;
   $("copy-folder-path").hidden = ctx.kind !== "repo";
   $("copy-folder-link").hidden = ctx.kind !== "repo";
+  $("download-handoff").hidden = ctx.kind !== "repo";
   $("save").textContent = ctx.kind === "repo" ? T("tag.save_to_github") : ctx.kind === "directory" ? T("page.save_to_folder") : ctx.kind === "zip" ? T("tag.download_tagged_zip") : T("tag.download_outline_json");
   showMain();
   // 請 AI 先標一版：長對話、還沒標過的，預設打開
@@ -482,7 +484,11 @@ async function loadFromRepo(folder) {
     title: (row && row.title) || metaStr("page_title") || folder,
     platform: (row && row.platform) || metaStr("platform"),
     revision: Number(metaStr("source_revision")) || 1,
-    url: (row && row.url) || metaStr("source_url") || null
+    url: (row && row.url) || metaStr("source_url") || null,
+    started_at: row?.started_at || metaStr("conversation_created_at"),
+    updated_at: row?.updated_at || metaStr("conversation_updated_at"),
+    captured_at: row?.captured_at || metaStr("captured_at"),
+    rawSource: conv
   };
   let outline = null;
   if (outlineRaw) {
@@ -750,6 +756,7 @@ async function save() {
       setTimeout(() => URL.revokeObjectURL(url), 60000);
       showStatus(T("tag.downloaded_outline_json_next_time_select"));
     }
+    ctx.savedOutline = outline;
     savedAt = outline.updated_at;
     if (editVersion === version) {
       dirty = false;
@@ -1435,6 +1442,22 @@ async function copyCurrentLocation(link){
 }
 $("copy-folder-path").addEventListener("click",()=>copyCurrentLocation(false));
 $("copy-folder-link").addEventListener("click",()=>copyCurrentLocation(true));
+$("download-handoff").addEventListener("click", () => {
+  if (!ctx || ctx.kind !== "repo") return;
+  try {
+    const rows=ATRetrieval.parseRows(ctx.rawSource);
+    const text=ATRetrieval.handoff(rows, {
+      title:ctx.title,url:ctx.url,platform:ctx.platform,revision:ctx.revision,
+      started_at:ctx.started_at,updated_at:ctx.updated_at,captured_at:ctx.captured_at,
+      repository:config.repo,branch,folder:ctx.folder
+    },ctx.savedOutline);
+    const url=URL.createObjectURL(new Blob([text],{type:"text/markdown;charset=utf-8"}));
+    const a=el("a",{href:url,download:"after-thinking-handoff.md"});
+    document.body.append(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
+    showStatus(T("tag.handoff_downloaded"));
+  } catch(e) { showStatus(T("tag.handoff_failed",e.message),true); }
+});
 $("save").addEventListener("click", save);
 $("copy-output").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText(outputText()); showStatus(T("tag.copied")); }

@@ -65,6 +65,7 @@
         <section class="prepare-preview">
           <div class="prepare-section-head"><div><h2>對話重點預覽</h2><p class="small muted">你的提問</p></div><button id="prepare-preview-toggle" class="inline-action" type="button">看全部</button></div>
           <div id="prepare-preview-list" class="prepare-preview-list"></div>
+          <button id="prepare-download-handoff" class="secondary" type="button" hidden>下載交接版 Markdown</button>
         </section>
         <section class="prepare-mode">
           <h2>看完覺得這段比較像：</h2>
@@ -102,7 +103,7 @@
           <div class="reader-title-block"><h1 id="reader-title">對話標記</h1><div class="reader-subline"><p id="reader-info" class="small muted"></p><button id="reader-mode" class="reader-mode-link" type="button"></button></div></div>
           <span id="reader-dirty" class="reader-dirty"></span><button id="reader-save" type="button" class="compact primary">儲存</button><button id="reader-more" type="button" class="icon-button" aria-label="更多">⋯</button>
         </div>
-        <div class="location-actions" id="reader-location-actions" hidden><button id="reader-copy-path" class="secondary" type="button">複製對話路徑</button><button id="reader-copy-link" class="secondary" type="button">複製 GitHub 連結</button></div><div class="reader-toolbar">
+        <div class="location-actions" id="reader-location-actions" hidden><button id="reader-copy-path" class="secondary" type="button">複製對話路徑</button><button id="reader-copy-link" class="secondary" type="button">複製 GitHub 連結</button><button id="reader-download-handoff" class="secondary" type="button">下載交接版 Markdown</button></div><div class="reader-toolbar">
           <div class="reader-filters" role="group" aria-label="快速索引">
             <button data-kind="all" class="active" type="button">全部 <span id="count-all"></span></button>
             <button data-kind="pending" type="button">待確認 <span id="count-pending"></span></button>
@@ -179,6 +180,7 @@
     <footer class="attachment-dialog-foot"><button id="attachment-dialog-download" type="button" class="secondary" hidden>下載原檔</button></footer>
   </dialog>
   <script src="./core.js" defer></script>
+  <script src="./retrieval.js" defer></script>
   <script src="./github.js" defer></script>
   <script src="./device.js" defer></script>
   <script src="./local-folder.js" defer></script>

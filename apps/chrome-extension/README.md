@@ -48,6 +48,8 @@ The tagging workspace now shows an **Attachments** area directly underneath the 
 - `對話閱讀版.md` — human-readable complete conversation
 - `對話快速導覽.md` — all author prompts, plus native Markdown headings from AI responses (no AI interpretation)
 
+For conversations opened from GitHub in the tagging page, **Download Markdown handoff** exports the loaded source, recent literal excerpts, and source-matched saved annotations with their origins. It does not write a duplicate to GitHub, include unsaved edits, or bundle attachment binaries. Capture rows also carry bounded deterministic retrieval excerpts; the list searches them, with an explicit backfill button for older rows. Optional AI search digests use a separate [guide](digest-ai-guide.md) and never update the user's markings.
+
 **Extensionless download compatibility (UUID filenames):** On the local file picker, select the download even if it has no `.zip` suffix. The picker intentionally shows all files and checks the ZIP signature (`PK`) in its bytes, not the filename or MIME type. The archive still goes through full ZIP structure and checksum validation; files that only have a `.zip` name but are not ZIP data are rejected. The original source and attachments remain in the archive when exporting a tagged ZIP.
 
 On the tagging page choose **「從電腦開啟 AT ZIP 或 conversation.jsonl」**. A ZIP exported by AT opens directly, without GitHub and without extraction. After tagging, **「下載已標記 ZIP」** keeps the original source/attachments and adds `outline.json` to the same folder. Open that new ZIP next time to resume. Legacy `conversation.jsonl` plus an optional `outline.json` are still accepted together.

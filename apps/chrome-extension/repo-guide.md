@@ -13,36 +13,45 @@ This user-controlled repository stores captured conversations and annotations as
 AGENTS.md                      這份地圖
 guides/
   outline-ai.md                請 AI 先標一版時，outline.ai.json 的寫法（擴充功能自動產生）
+  digest-ai.md                 選用的 AI 檢索摘要格式和來源約束
 inbox/
-  index.jsonl                  擷取紀錄：每擷取一次一行（從這裡開始找）
+  index.jsonl                  擷取歷程（每次新增實質擷取版本一行）
+  conversation-catalog.json    程式產生的全域對話索引（搜尋入口）
+  conversation-catalog.md      同一索引的閱讀版
   labels.json                  使用者的整理狀態：未處理／已整理／不用整理、自訂標籤、備註（有設定才會有）
   2026-10/                     依「對話開始的月份」分的資料夾
     gemini-<對話編號>/
       source/
         conversation.jsonl     對話原文，一行一則訊息
         metadata.yaml          擷取資訊（平台、網址、時間、擷取方式、警告）
+        snapshot.json          新版擷取的版本／比較與訊息身分紀錄（舊版可能沒有）
         attachments/           對話裡的圖片和檔案原檔（有抓到才會有）
       outline.json             使用者自己做的標記：主題分組或關鍵（有標才會有）
       outline.ai.json          AI 先標的建議，給使用者審閱用（有請 AI 標才會有）
+      digest.ai.json           選用的 AI 檢索摘要（未審核）
   undated/                     找不到原始時間的對話
   gemini-<對話編號>/           較早版本擷取的對話（還沒依月份分）
 {{ROOT}}<討論編號>/            已經挑出來、要用 After-thinking 分析的討論
   source/                      同上
   outline.json                 同上（有標才會有）
   outline.ai.json              同上（有請 AI 標才會有）
+  digest.ai.json               選用的 AI 檢索摘要（未審核）
   state.yaml                   分析進度
   corrections.yaml             使用者的修正
   analysis/                    分析結果
+articles/                      可選的下游寫作工作區（若使用 display-AT；trace.yaml 追溯來源）
 ```
 
 - `inbox/` 是還沒整理的原始擷取；`{{ROOT}}` 是挑出來正式分析的。同一段對話可能兩邊都有。
+- 上述是可能的路徑，不是實際庫存；若有程式產生的全域索引，先查看它的生成時間與原始資料路徑。若缺少索引，也要檢查討論資料夾，不可把擷取紀錄當作全部資料。articles/ 可能在另一個倉庫；AT 不負責追蹤所有下游寫作位置。
+- README.md 可能屬於使用者或其他工具；本擴充功能不覆寫它。若維護入口，只連向本指引和可用索引即可。
 - 舊版擷取的對話直接放在 `inbox/gemini-<編號>/`，沒有月份資料夾；以 `index.jsonl` 的 `folder` 欄位為準。
 
 ## v0.8.0 功能整合與檔案分工
 
 Grok／四平台附件原檔、問題預覽、使用者標記、AI 建議審查、對話清單與標籤都已整合進同一版本。此倉庫存放擷取結果及分析前標記，不表示已完成 AT 六階段分析。
 
-先透過 `inbox/index.jsonl` 找對話資料夾，再查 `inbox/labels.json`（若有）瞭解使用者是否選擇不用整理。有 `outline.json` 時，它才是分析階段採用的使用者標記骨架；`outline.ai.json` 僅供標記頁審查，不能直接視為使用者判斷。附件原檔位於 `source/attachments/`，標記為 `missing` 的原檔在擷取時未能取得。
+先透過 `inbox/conversation-catalog.json` 或 `.md` 找對話資料夾（有的話），再用 `inbox/index.jsonl` 核對擷取歷程，查 `inbox/labels.json`（若有）瞭解使用者是否選擇不用整理。有 `outline.json` 時，它才是分析階段採用的使用者標記骨架；`outline.ai.json` 僅供標記頁審查，不能直接視為使用者判斷。附件原檔位於 `source/attachments/`，標記為 `missing` 的原檔在擷取時未能取得。
 
 ## v0.8.1：精簡 AI 草稿指令
 
@@ -54,7 +63,7 @@ Grok／四平台附件原檔、問題預覽、使用者標記、AI 建議審查�
 
 | 欄位 | 意思 |
 |---|---|
-| `platform` | `gemini`、`chatgpt` 或 `claude` |
+| `platform` | `gemini`、`chatgpt`、`claude` 或 `grok` |
 | `conversation_id` | 平台上的對話編號（網址裡那段） |
 | `title` | 對話標題 |
 | `url` | 原始對話網址 |
@@ -67,8 +76,11 @@ Grok／四平台附件原檔、問題預覽、使用者標記、AI 建議審查�
 | `warnings` | 擷取時的警告，例如 `timed_out`、`possible_gaps`、`truncated_messages` |
 | `outline_updated_at` / `outline_mode` | 使用者最後一次儲存標記的時間、標記方式（有標才會有） |
 | `preview_questions` | 使用者問過的問題的預覽：開頭五個和最後兩個，`[{ "i": 訊息位置（0 起）, "text": 最多 200 字 }]`。只是預覽，完整內容看 `conversation.jsonl`（v0.8.0 起；較早的可能沒有） |
+| `retrieval_excerpt_version` / `retrieval_excerpt` | 選用的程式摘錄 v1：最後最多 3 則 author 訊息、最後一則 assistant 的原始小標題及開頭摘錄。含原文文字指紋與訊息數，`i` 為位置（0 起）。不是摘要、判斷或作者確認。舊紀錄可用清單頁補上。 |
 
-同一段對話可能有好幾行（例如先批量進 inbox，之後又單段擷取進討論資料夾）。
+同一段對話可能有好幾行（例如先批量進 inbox，之後又單段擷取進討論資料夾）。新版以有證據的完整 platform:conversation_id 作為 conversation_key，實質變動保留新 snapshot，完全相同且可核對的擷取不新增副本。capture_revision 表示擷取版本，content_revision 表示跨擷取的訊息內容版本，不能當作既有 AT 六階段分析的本機 source_revision。具體引用仍要使用實際 repository、folder、commit、local source_revision 和訊息位置。
+
+全域對話索引是擷取與補檢索摘錄時由程式產生的資料查找入口，只有來源路徑、紀錄與檔案存在狀態等，不含使用者判斷。別的工具或人工修改後若索引需要刷新，可在資料倉庫的本機 checkout 使用方法倉庫 maintenance/rebuild-conversation-catalog.cjs。不要手動覆寫產生的索引，也不重寫原文／標記。詳見 After-thinking 的 docs/conversation-catalog.md。
 
 ## inbox/labels.json（使用者的整理狀態）
 
@@ -141,9 +153,15 @@ Grok 回覆裡的 `<grok:render …>` 標籤在擷取時也已拿掉（`capture.
 ## 怎麼找東西
 
 - 依時間：看 `inbox/<年-月>/`，或用 `index.jsonl` 的 `started_at`。
-- 依主題：先讀 `index.jsonl` 的 `title`；標題不清楚時打開 `conversation.jsonl` 看前幾則。
-- 依內容：在 `inbox/` 底下搜尋 `conversation.jsonl`。
+- 依主題：先用 `title`、`preview_questions`、`retrieval_excerpt` 搜尋（程式摘錄，不等於結論）；有 `digest.ai.json` 時可查 AI 生成的關鍵詞，再回到原文核對。未標記的對話仍可以是有用的候選。
+- 依內容：在 `inbox/` 與討論資料夾中搜尋 `conversation.jsonl`。跨文章只以實際文章來源紀錄（例如 display-AT 的 trace.yaml）判斷是否引用，另行標示 AI 猜測的概念關聯。
 - 圖片和檔案：`attachments/` 裡的原檔，對應到訊息裡的記號。
+
+## 交接與輕量檢索
+
+- 標記頁從 GitHub 開啟後，可以按「下載交接版 Markdown」取得已載入原文、最後提問／回答摘錄、來源資訊、已儲存且指紋相符的標記（逐項顯示 origin）。未存草稿不包含；附件原檔與完整外部參考清單仍在 source/。它是即時產生的閱讀副本，不在 GitHub 多存一份原文。離線 ZIP 中也有閱讀版和快速導覽。
+- 若使用者明確要求 AI 幫忙做檢索摘要，先讀 guides/digest-ai.md（舊倉庫沒有時，請讀方法倉庫 apps/chrome-extension/digest-ai-guide.md），在該段對話資料夾寫入 digest.ai.json。此產物只作為檢索線索，不是 outline.json、不屬於正式 AT 六階段輸出。
+- 檢索摘要中的 AI 判斷要保留來源訊息 ID、原文文字指紋、生成者、時間及 ai_unreviewed；對話變動後失效，找不到明確結論時留 null，不假裝已討論完。搜尋後核對原文及正式標記，不靠摘要判斷作者歸屬。
 
 ## 給 AI 的規則
 

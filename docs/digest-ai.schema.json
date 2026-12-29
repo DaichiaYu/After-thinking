@@ -1,0 +1,223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AT optional unreviewed AI retrieval digest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "format_version",
+    "origin",
+    "generated_by",
+    "generated_at",
+    "source",
+    "keywords",
+    "topic",
+    "current_point",
+    "open_questions"
+  ],
+  "properties": {
+    "format": {
+      "const": "after-thinking/retrieval-digest"
+    },
+    "format_version": {
+      "const": 1
+    },
+    "origin": {
+      "const": "ai_unreviewed"
+    },
+    "generated_by": {
+      "type": "string",
+      "minLength": 1
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "folder",
+        "commit",
+        "source_revision",
+        "message_count",
+        "first_message_id",
+        "last_message_id",
+        "source_fingerprint"
+      ],
+      "properties": {
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "folder": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "source_revision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "message_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "first_message_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "last_message_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-z]+-[0-9a-f]{8}$"
+        }
+      }
+    },
+    "keywords": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 5,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 80
+      }
+    },
+    "topic": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text",
+            "speaker_role",
+            "evidence_message_ids"
+          ],
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            },
+            "speaker_role": {
+              "enum": [
+                "author",
+                "assistant",
+                "external",
+                "mixed",
+                "unclear"
+              ]
+            },
+            "evidence_message_ids": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "current_point": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text",
+            "speaker_role",
+            "evidence_message_ids"
+          ],
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            },
+            "speaker_role": {
+              "enum": [
+                "author",
+                "assistant",
+                "external",
+                "mixed",
+                "unclear"
+              ]
+            },
+            "evidence_message_ids": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "open_questions": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "speaker_role",
+          "evidence_message_ids"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          },
+          "speaker_role": {
+            "enum": [
+              "author",
+              "assistant",
+              "external",
+              "mixed",
+              "unclear"
+            ]
+          },
+          "evidence_message_ids": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

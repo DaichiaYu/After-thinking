@@ -456,24 +456,19 @@ async function main() {
         "- outline.json：完成標記後重新下載 ZIP 才會出現", "",
         "操作：在標記頁選 ZIP → 標記 → 下載已標記 ZIP → 下次選新 ZIP 接續。",
         "原始資料與正式標記分離，閱讀版只供快速瀏覽。", ""].join("\n");
-      const readable = ["# " + (page.title || "AI 對話"), "", "來源：" + page.url, ""];
-      const quick = ["# 對話快速導覽", "", "程式產生，不是 AI 摘要。", ""];
-      kept.forEach((m, i) => {
-        const no = String(i+1).padStart(3, "0");
-        readable.push("## " + no + " · " + (m.speaker === "author" ? "你" : "AI"), "", m.content || "", "");
-        readable.push(...readableSourceLines(m));
-        quick.push("## " + no + " · " + (m.speaker === "author" ? "你" : "AI"), "");
-        if (m.speaker === "author") quick.push(m.content || "", "");
-        else { const hs = String(m.content || "").split("\n").filter(line => /^#{1,6}\s+\S/.test(line));
-          quick.push(hs.length ? hs.map(h => "- " + h.replace(/^#{1,6}\s+/, "")).join("\n") : "（沒有 Markdown 小標題）", ""); }
+      const readable = ATRetrieval.handoff(kept, {
+        title: page.title, url: page.url, platform,
+        started_at: page.conversation_created_at, updated_at: page.conversation_updated_at,
+        revision: 1
       });
+      const quick = ATRetrieval.quickNavigation(kept);
       const entries = [
         { path: root + "README-請先看.md", data: guide },
         { path: root + "source/conversation.jsonl", data: buildJsonl(kept) },
         ...consultedFileEntries(root, kept, "data"),
         { path: root + "source/metadata.yaml", data: buildMetadata(kept.length, items.length, platform, page) },
-        { path: root + "對話閱讀版.md", data: readable.join("\n") },
-        { path: root + "對話快速導覽.md", data: quick.join("\n") }
+        { path: root + "對話閱讀版.md", data: readable },
+        { path: root + "對話快速導覽.md", data: quick }
       ];
       for (const f of filesFor(kept)) {
         if (!/^attachments\/[^/]+$/.test(f.path)) continue;

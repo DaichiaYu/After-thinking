@@ -124,7 +124,7 @@ function matches(r) {
     if (!want.some((id) => (id === "_none" ? !mine.length : mine.includes(id)))) return false;
   }
   if (L.q) {
-    const hay = [r.title, r.folder, st.note, ...(r.preview_questions || []).map((x) => x.text),
+    const hay = [r.title, r.folder, st.note, ...(r.preview_questions || []).map((x) => x.text), ...ATRetrieval.searchTexts(r),
       ...(Array.isArray(L.allQs[r.folder]) ? L.allQs[r.folder].map((x) => x.text) : [])].join("\n").toLowerCase();
     if (!hay.includes(L.q)) return false;
   }
@@ -489,42 +489,73 @@ function renderLabelManager() {
 
 function renderBackfill() {
   const box = $("backfill");
-  const missing = L.items.filter((r) => !r.preview_questions);
+  const missing = L.items.filter((r) => !r.preview_questions || r.retrieval_excerpt_version !== 1);
   box.hidden = !missing.length;
   if (!missing.length) return;
   box.textContent = "";
-  const b = el("button", { class: "small", text: T("list.add_previews") });
+  const b = el("button", { class: "small", text: T("list.add_retrieval_previews") });
   b.addEventListener("click", () => backfill(missing, b));
-  box.append(el("span", { text: T("list.earlier_no_question_preview_yet_adding", missing.length) }), b);
+  box.append(el("span", { text: T("list.missing_retrieval_previews", missing.length) }), b);
 }
 
 async function backfill(missing, btn) {
   btn.disabled = true;
-  const got = {};
-  let done = 0, failed = 0;
-  const queue = missing.slice();
-  const work = async () => {
-    while (queue.length) {
-      const r = queue.shift();
-      try {
-        const raw = await readRawFile(config, branch, r.folder + "source/conversation.jsonl");
-        if (raw === null) throw new Error("missing");
-        const items = parseJsonl(raw).map((m) => ({ speaker: m.speaker, content: m.content }));
-        got[r.folder] = Object.assign(previewQuestions(items), { author_messages: items.filter((m) => m.speaker === "author").length });
-      } catch (e) { failed++; }
-      done++;
-      btn.textContent = T("list.loading", done, missing.length);
-    }
-  };
-  await Promise.all([work(), work(), work(), work()]);
-  btn.textContent = T("list.writing_back_to_capture_records");
+  const selected=new Map(missing.map(r=>[r.folder,r]));
+  const unchanged=(r,old)=>r.folder===old.folder && r.captured_at===old.captured_at && r.messages===old.messages;
+  let done=0,failed=0;
   try {
-    await commitFiles(config, branch, [], "After-thinking: add question previews to capture log", (rows) =>
-      rows.map((r) => (got[r.folder] && !r.preview_questions ? Object.assign({}, r, got[r.folder]) : r)));
-    L.items.forEach((r) => { if (got[r.folder]) Object.assign(r, got[r.folder]); });
-    showStatus(T("list.added_previews_for", Object.keys(got).length, (failed ? T("list.could_not_be_read", failed) : "")), true, !!failed);
-  } catch (e) {
-    showStatus(T("list.failed_to_write_back_to_capture", e.message), true, true);
+    await commitFiles(config, branch, [], "After-thinking: add deterministic retrieval excerpts", null, null,
+      async(parentSha,treeSha)=>{
+        // All excerpts and their catalog are derived from the exact commit parent.
+        // A branch conflict reruns the planner, so no stale results are replayed.
+        const read=path=>readRawFile(config,parentSha,path);
+        const rows=ATCaptureRevision.parseJsonl(await read(CAPTURE_INDEX_PATH),CAPTURE_INDEX_PATH,true);
+        const needed=new Map();
+        for(const r of rows){
+          const old=selected.get(r.folder);
+          if(old&&unchanged(r,old)&&(!r.preview_questions||r.retrieval_excerpt_version!==1))needed.set(r.folder,r);
+        }
+        const got=new Map(),queue=[...needed.values()];done=0;failed=0;
+        const work=async()=>{
+          while(queue.length){
+            const r=queue.shift();
+            try {
+              const raw=await read(r.folder+"source/conversation.jsonl");
+              if(raw===null)throw new Error("missing");
+              const items=parseJsonl(raw);
+              if(Number.isInteger(r.messages)&&items.length!==r.messages)throw new Error("source changed");
+              got.set(r.folder,{original:r,fields:Object.assign(previewQuestions(items),ATRetrieval.excerptFields(items),{author_messages:items.filter(m=>m.speaker==="author").length})});
+            }catch(e){failed++}
+            done++;btn.textContent=T("list.loading",done,needed.size);
+          }
+        };
+        await Promise.all([work(),work(),work(),work()]);
+        btn.textContent=T("list.writing_back_to_capture_records");
+        const nextRows=rows.map(r=>{
+          const found=got.get(r.folder);
+          if(!found||!unchanged(r,found.original))return r;
+          return Object.assign({},r,
+            r.preview_questions?{}:{preview_questions:found.fields.preview_questions,preview_version:found.fields.preview_version,author_messages:found.fields.author_messages},
+            r.retrieval_excerpt_version===1?{}:{retrieval_excerpt:found.fields.retrieval_excerpt,retrieval_excerpt_version:1});
+        });
+        const tree=await readCaptureTree(config,treeSha);
+        const catalog=ATCaptureRevision.buildCatalog(await ATCaptureRevision.collectRecords(nextRows,tree,read));
+        const files=[];
+        if(JSON.stringify(rows)!==JSON.stringify(nextRows))files.push({path:CAPTURE_INDEX_PATH,content:serializeCaptureIndex(nextRows)});
+        for(const f of ATCaptureRevision.catalogFiles(catalog)){
+          const current=await read(f.path);
+          ATCaptureRevision.assertOwnedCatalog(f.path,current);
+          if(current!==f.content)files.push(f);
+        }
+        return files;
+      });
+    // Reread the committed rows; do not show stale or uncommitted local candidates as saved.
+    const byFolder=new Map();
+    (await readCaptureIndex(config,branch)).forEach(r=>{if(r?.folder)byFolder.set(r.folder,Object.assign({},byFolder.get(r.folder),r));});
+    L.items=Array.from(byFolder.values());
+    showStatus(T("list.retrieval_previews_finished",done,(failed?T("list.could_not_be_read",failed):"")),true,!!failed);
+  }catch(e){
+    showStatus(T("list.failed_to_write_back_to_capture",e.message),true,true);
   }
   renderListPage();
 }

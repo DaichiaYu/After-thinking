@@ -2,7 +2,7 @@
 // 給之後來查資料的 AI（或人）看的地圖：資料夾怎麼排、每個檔案是什麼、怎麼找東西。
 // 只有在檔案不存在、或是由本擴充功能產生且版本較舊時才會寫入；使用者自己寫的 AGENTS.md 不會被覆蓋。
 
-const GUIDE_VERSION = 9;
+const GUIDE_VERSION = 10;
 const GUIDE_MARK = "<!-- managed-by: after-thinking-capture guide_version=";
 
 // 指引內容在 repo-guide.md，{{ROOT}} 換成討論資料夾的位置
@@ -36,6 +36,21 @@ async function outlineAiGuideFile(config, branch) {
   return { path: OUTLINE_AI_GUIDE_PATH, content: OUTLINE_AI_GUIDE_MARK + OUTLINE_AI_GUIDE_VERSION + " -->\n" + await outlineAiGuideText(true) };
 }
 
+const DIGEST_AI_GUIDE_PATH = "guides/digest-ai.md";
+const DIGEST_AI_GUIDE_VERSION = 1;
+const DIGEST_AI_GUIDE_MARK = "<!-- managed-by: after-thinking-capture digest_ai_guide_version=";
+async function digestAiGuideFile(config, branch) {
+  const cur = await readRawFile(config, branch, DIGEST_AI_GUIDE_PATH);
+  if (cur !== null) {
+    if (!cur.startsWith(DIGEST_AI_GUIDE_MARK)) return null;
+    const m = cur.match(/digest_ai_guide_version=(\d+)/);
+    if (m && Number(m[1]) >= DIGEST_AI_GUIDE_VERSION) return null;
+  }
+  const res = await fetch(chrome.runtime.getURL("digest-ai-guide.md"));
+  if (!res.ok) throw new Error("Cannot load digest-ai guide");
+  return {path:DIGEST_AI_GUIDE_PATH,content:DIGEST_AI_GUIDE_MARK+DIGEST_AI_GUIDE_VERSION+" -->\n"+await res.text()};
+}
+
 const CLAUDE_POINTER = "請先讀同一層的 AGENTS.md：它說明這個倉庫的資料夾、檔案格式和找資料的方法。\n\n@AGENTS.md\n";
 
 // 需要寫入或更新指引檔時，回傳要加進下一個提交的檔案；不需要時回傳空陣列
@@ -52,5 +67,7 @@ async function repoGuideFiles(config, branch) {
   if (claude === null) files.push({ path: "CLAUDE.md", content: CLAUDE_POINTER });
   const outlineGuide = await outlineAiGuideFile(config, branch);
   if (outlineGuide) files.push(outlineGuide);
+  const digestGuide = await digestAiGuideFile(config, branch);
+  if (digestGuide) files.push(digestGuide);
   return files;
 }

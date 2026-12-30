@@ -456,15 +456,17 @@ async function main() {
         "- outline.json：完成標記後重新下載 ZIP 才會出現", "",
         "操作：在標記頁選 ZIP → 標記 → 下載已標記 ZIP → 下次選新 ZIP 接續。",
         "原始資料與正式標記分離，閱讀版只供快速瀏覽。", ""].join("\n");
-      const readable = ATRetrieval.handoff(kept, {
+      const archiveJsonl = buildJsonl(kept);
+      const archiveRows = ATRetrieval.parseRows(archiveJsonl);
+      const readable = ATRetrieval.handoff(archiveRows, {
         title: page.title, url: page.url, platform,
         started_at: page.conversation_created_at, updated_at: page.conversation_updated_at,
         revision: 1
       });
-      const quick = ATRetrieval.quickNavigation(kept);
+      const quick = ATRetrieval.quickNavigation(archiveRows);
       const entries = [
         { path: root + "README-請先看.md", data: guide },
-        { path: root + "source/conversation.jsonl", data: buildJsonl(kept) },
+        { path: root + "source/conversation.jsonl", data: archiveJsonl },
         ...consultedFileEntries(root, kept, "data"),
         { path: root + "source/metadata.yaml", data: buildMetadata(kept.length, items.length, platform, page) },
         { path: root + "對話閱讀版.md", data: readable },

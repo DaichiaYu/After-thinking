@@ -89,7 +89,7 @@ test("the web handoff button downloads stored data independently of in-memory ba
 });
 test("ZIP generation and GitHub list UI call the common helper; digest is unreviewed and separate",()=>{
  const popup=read(ext+"popup.js"),list=read(ext+"list.js"),schema=JSON.parse(read("docs/digest-ai.schema.json"));
- assert.match(popup,/ATRetrieval\.handoff\(kept/);assert.match(popup,/ATRetrieval\.quickNavigation\(kept/);
+ assert.match(popup,/ATRetrieval\.handoff\(archiveRows/);assert.match(popup,/ATRetrieval\.quickNavigation\(archiveRows/);
  assert.match(list,/ATRetrieval\.searchTexts\(r\)/);assert.match(list,/ATRetrieval\.excerptFields\(items\)/);
  assert.equal(schema.properties.origin.const,"ai_unreviewed");
  assert.match(read(ext+"digest-ai-guide.md"),/不改原文、outline、標籤/);
@@ -116,4 +116,37 @@ test("backfill uses the pinned commit, updates both generated catalog files and 
  const catalog=JSON.parse(files["inbox/conversation-catalog.json"]);
  assert.equal(catalog.conversations[0].snapshots[0].retrieval_excerpt.origin,"program_excerpt");
  assert.equal(catalog.conversations[0].snapshots[0].retrieval_excerpt.source_fingerprint,R.sourceFingerprint(rows));
+});
+
+test("missing IDs are line positions, never invented archive IDs; nonmonotonic stored identifiers survive",()=>{
+ const raw=[
+ {message_id:"msg-000013",order:1,speaker:"author",content:"synthetic A"},
+ {message_id:"msg-000014",order:2,speaker:"assistant",content:"synthetic B"},
+ {message_id:"msg-000015",order:3,speaker:"author",content:"synthetic C"},
+ {message_id:"msg-000001",order:4,speaker:"assistant",content:"synthetic D"},
+ {message_id:"msg-000002",order:5,speaker:"author",content:"synthetic E"},
+ {id:"platform-legacy",order:6,speaker:"assistant",content:"missing canonical ID"},
+ {order:7,speaker:"author",content:"no ID"}
+ ];
+ const parsed=R.parseRows([...raw].reverse().map(JSON.stringify).join("\n"));
+ assert.equal(parsed[5].id,"platform-legacy");
+ assert.equal(parsed[6].id,"line-7");
+ for(const input of [raw,parsed]){
+  const md=R.handoff(input), nav=R.quickNavigation(input);
+  const expected=["msg-000013","msg-000014","msg-000015","msg-000001","msg-000002","line-6","line-7"];
+  assert.deepEqual([...md.matchAll(/^### \d+ · (\S+) · (author|assistant)$/gm)].map(m=>m[1]),expected);
+  assert.deepEqual([...nav.matchAll(/^## \d+ · (\S+) · (author|assistant)$/gm)].map(m=>m[1]),expected);
+  assert.match(md,/line-6 · assistant/);
+  assert.doesNotMatch(md,/platform-legacy/);
+ }
+ assert.equal(R.sourceFingerprint(raw),R.sourceFingerprint(parsed));
+ const missing=[{speaker:"author",content:"text"}];
+ assert.match(R.handoff(missing),/### 001 · line-1 · author/);
+ assert.doesNotMatch(R.handoff(missing),/msg-000001/);
+});
+test("offline ZIP reads the exact serialized archive for generated identifiers",()=>{
+ const popup=read(ext+"popup.js");
+ assert.match(popup,/const archiveJsonl = buildJsonl\(kept\);/);
+ assert.match(popup,/const archiveRows = ATRetrieval.parseRows\(archiveJsonl\);/);
+ assert.match(popup,/source\/conversation.jsonl", data: archiveJsonl/);
 });

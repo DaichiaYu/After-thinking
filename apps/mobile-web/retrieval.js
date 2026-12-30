@@ -17,7 +17,8 @@
   };
   // Same FNV-1a over UTF-16 code units as outline.json, NOT a cryptographic ID.
   const sourceFingerprint = items => fingerprint("all",items.map(m=>fingerprint(speaker(m),content(m))).join("|"));
-  const messageId = (m, i) => m?.message_id || m?.id || ("msg-" + String(i+1).padStart(6,"0"));
+  // Only the canonical stored message_id is an archive locator; other IDs may be platform IDs.
+  const messageId = (m, i) => typeof m?.message_id === "string" && m.message_id.trim() ? m.message_id : ("line-" + (i+1));
   function headings(text) {
     const found=[];
     let fence=null;
@@ -89,7 +90,7 @@
       const row=JSON.parse(line);
       if(!row||typeof row!=="object"||Array.isArray(row))throw new Error("Invalid conversation row "+(i+1));
       return {row,i};
-    }).sort((a,b)=>(a.row.order??a.i)-(b.row.order??b.i)||a.i-b.i).map((x,i)=>x.row.message_id?x.row:{...x.row,id:"line-"+(i+1)});
+    }).sort((a,b)=>(a.row.order??a.i)-(b.row.order??b.i)||a.i-b.i).map((x,i)=>x.row.message_id || x.row.id !== undefined ? x.row : {...x.row,id:"line-"+(i+1)});
   }
   function quickNavigation(items) {
     const lines=["# 對話快速導覽","","程式摘錄，不是 AI 摘要，也不代表使用者的結論。",""];
